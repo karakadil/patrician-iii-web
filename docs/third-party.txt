@@ -1,0 +1,13 @@
+Patrician III Web
+Original Rust reimplementation and browser runtime scripts by dockiay.
+https://github.com/dockiay/patrician3-reimpl/tree/21aecded407754423316ea0a4b94d34d9ed0e20c
+Patrician III Web is an unofficial browser distribution based on that project. This repository adds
+the web launcher, Russian UI localization, resource and save import, and rendering and input fixes.
+Compression format reference: P3Modding/p3-lib (Apache-2.0).
+https://github.com/P3Modding/p3-lib/tree/master/p3-rou
+Original game resources from Ascaron are supplied by the player.
+The Rust dependency versions and checksums are pinned in reimpl/Cargo.lock. Symphonia 0.6.1 is used for audio decoding.
+The assembled distribution includes the upstream license, the MPL-2.0 audio license, the dependency license texts
+and links to the complete versioned crate sources. The Rust 1.97.0 standard library notices are provided alongside
+this file in rust-library-notices.html. Regenerate the crate inventory using python tools/collect-notices.py with
+the pinned toolchain and its cached dependencies after an engine update.

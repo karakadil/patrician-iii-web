@@ -1,0 +1,550 @@
+diff --git a/reimpl/p3-core/src/economy/ops_misc.rs b/reimpl/p3-core/src/economy/ops_misc.rs
+index 22adad9..6af53a1 100644
+--- a/reimpl/p3-core/src/economy/ops_misc.rs
++++ b/reimpl/p3-core/src/economy/ops_misc.rs
+@@ -18,6 +18,9 @@ const QUEUE: u32 = 0x006d_d730;
+ const SCHED: u32 = 0x006d_d73c;
+ 
+ pub trait OpsHost {
++    /// Position used only by the camera edge checks. Desktop callers use the actual cursor.
++    fn edge_scroll_cursor(&self, cursor: (u32, u32), _size: (u32, u32)) -> (u32, u32) { cursor }
++
+     /// Llama a la función del original en `addr` (`ecx`, argumentos en orden de la pila) y devuelve `EAX`. Para `0x4D6530` los argumentos son
+     /// `[propietario, tipo, ciudad, carta, barco, aux]` (los campos del mensaje que escribe la función).
+     fn call(&mut self, m: &mut dyn Mem, addr: u32, ecx: u32, args: &[u32]) -> u32;
+diff --git a/reimpl/p3-core/src/lifted/sob.rs b/reimpl/p3-core/src/lifted/sob.rs
+index 6f30af4..c98af08 100644
+--- a/reimpl/p3-core/src/lifted/sob.rs
++++ b/reimpl/p3-core/src/lifted/sob.rs
+@@ -7100,8 +7100,11 @@ pub fn town_view_update_frame(m: &mut dyn Mem, host: &mut dyn OpsHost, regs: [u3
+             pc = 0x58bcb1; continue;
+             }
+             0x58bcb1 => {
+-            c.set(0,32,rm(m,0x6dab48u32,32));
+-            c.set(1,32,rm(m,0x6dab50u32,32));
++            let raw = (m.r32(0x6dab50), m.r32(0x6dab48));
++            let size = (m.r32(0x6dcce0), m.r32(0x6dcce4));
++            let (x,y) = host.edge_scroll_cursor(raw, size);
++            c.set(0,32,y);
++            c.set(1,32,x);
+             { let a = c.get(0,32); c.sub(a,0x1u32,32); }
+             if c.cond(15) { pc = 0x58bcc6; continue; }
+             pc = 0x58bcc1; continue;
+diff --git a/reimpl/p3-mvp/src/ui_rt/fix_lifted.rs b/reimpl/p3-mvp/src/ui_rt/fix_lifted.rs
+index 7001aa8..fd4fabd 100644
+--- a/reimpl/p3-mvp/src/ui_rt/fix_lifted.rs
++++ b/reimpl/p3-mvp/src/ui_rt/fix_lifted.rs
+@@ -17487,6 +17487,7 @@ pub fn f_0044cbf0(m: &mut dyn Mem, host: &mut dyn OpsHost, regs: [u32; 8]) -> [u
+ pub fn f_0044dce0(m: &mut dyn Mem, host: &mut dyn OpsHost, regs: [u32; 8]) -> [u32; 8] {
+     let mut c = Cpu { r: regs, ..Cpu::default() };
+     let mut pc: u32 = 0x44dce0;
++    let mut edge_y = 0;
+     loop {
+         match pc {
+             0x44dce0 => {
+@@ -18240,8 +18241,12 @@ pub fn f_0044dce0(m: &mut dyn Mem, host: &mut dyn OpsHost, regs: [u32; 8]) -> [u
+             pc = 0x44e444; continue;
+             }
+             0x44e444 => {
+-            c.set(0,32,rm(m,c.r[4].wrapping_add(0x60),32));
+-            c.set(7,32,rm(m,c.r[4].wrapping_add(0x44),32));
++            let size = (m.r32(c.r[4].wrapping_add(0x60)), m.r32(c.r[4].wrapping_add(0x64)));
++            let raw = (m.r32(c.r[4].wrapping_add(0x44)), m.r32(c.r[4].wrapping_add(0x48)));
++            let (edge_x, y) = host.edge_scroll_cursor(raw, size);
++            edge_y = y;
++            c.set(0,32,size.0);
++            c.set(7,32,edge_x);
+             { let a = c.get(0,32); let r = c.dec(a,32); c.set(0,32,r); }
+             { let a = c.get(7,32); c.sub(a,c.get(0,32),32); }
+             if c.cond(12) { pc = 0x44e4b0; continue; }
+@@ -18315,7 +18320,7 @@ pub fn f_0044dce0(m: &mut dyn Mem, host: &mut dyn OpsHost, regs: [u32; 8]) -> [u
+             pc = 0x44e50f; continue;
+             }
+             0x44e50f => {
+-            c.set(7,32,rm(m,c.r[4].wrapping_add(0x48),32));
++            c.set(7,32,edge_y);
+             { let a = c.get(7,32); c.sub(a,0x1u32,32); }
+             if c.cond(15) { pc = 0x44e577; continue; }
+             pc = 0x44e518; continue;
+diff --git a/reimpl/p3-mvp/src/ui_rt/mod.rs b/reimpl/p3-mvp/src/ui_rt/mod.rs
+index 7d135e2..b98d8d4 100644
+--- a/reimpl/p3-mvp/src/ui_rt/mod.rs
++++ b/reimpl/p3-mvp/src/ui_rt/mod.rs
+@@ -15,6 +15,7 @@
+ //! retorno en su pila, y la última escritura de 32 bits es ese hueco: el llamado usa esa misma pila (como el x86).
+ 
+ mod clock;
++mod labels;
+ pub mod stall;
+ pub mod profile;
+ pub mod core_table;
+@@ -429,6 +430,8 @@ pub struct Assets<'a> {
+     pub defs: U32Map<TexDef>,
+     pub images: U32Map<Image>,
+     pub fonts: U32Map<p3_render::sgl_font::Font>,
++    /// Handle of the nautical background when all decoded pixels are opaque.
++    opaque_map: Option<u32>,
+     /// Texturas de `sgl_LoadMemoryTexture` aún sin descodificar (ver [`Assets::materialize`]): el manejador ya existe, la imagen
+     /// se obtiene del CPR la primera vez que alguien la pide.
+     pending: U32Map<PendingImage>,
+@@ -520,7 +523,7 @@ impl<'a> Assets<'a> {
+         let mut defs = parse_textures(&String::from_utf8_lossy(ini));
+         let mut images = HashMap::new();
+         let fonts = load_fonts(archive, &mut defs, &mut images);
+-        Ok(Self { archive, defs: defs.into_iter().collect(), images: images.into_iter().collect(), fonts: fonts.into_iter().collect(), pending: U32Map::default(), found: Default::default(), live: U32Map::default(), live_bytes: 0, clock: 0, image_budget: default_image_budget(), image_budget_max: default_image_budget().map_or(0, |b| b * 4), thrash: 0, redecodes: 0, own_mode: U32Map::default() })
++        Ok(Self { archive, defs: defs.into_iter().collect(), images: images.into_iter().collect(), fonts: fonts.into_iter().collect(), opaque_map: None, pending: U32Map::default(), found: Default::default(), live: U32Map::default(), live_bytes: 0, clock: 0, image_budget: default_image_budget(), image_budget_max: default_image_budget().map_or(0, |b| b * 4), thrash: 0, redecodes: 0, own_mode: U32Map::default() })
+     }
+ 
+     /// Número de secciones `[FontN]` de `fonts.ini` (la mayor N + 1).
+@@ -737,6 +740,7 @@ impl Surface {
+         let texture_mode = (flags >> 24) as u8;
+         let mode = assets.own_mode.get(&handle).copied().unwrap_or(if texture_mode == 0 { self.mode } else { texture_mode });
+         let routine = sgl::select_routine(mode, self.color, flags);
++        let opaque_map = routine == 0 && flags & 7 != 7 && assets.opaque_map == Some(handle);
+         // The screen path applies the DirectDraw source key in every blend mode.
+         // Keep the previous bridge's keyed marker behaviour, including its alpha.
+         let keyed = !self.in_texture && flags & 7 == 7;
+@@ -752,7 +756,7 @@ impl Surface {
+         // efectos tipo 18, llamada desde el pase de sombras `0x591C50` con `sgl_SetBlendMode(2)`): pinta el propio fotograma del humo
+         // desplazado con color `(opacidad·100/255) << 24`, negro con alfa ≤ 0x64. Sin la mezcla, el producto por un color negro dejaba
+         // un círculo negro sólido bajo cada nube (17/11); con ella es un oscurecimiento suave del agua de como mucho el 39 %.
+-        let shade = !self.in_texture && flags & 3 == 3 && routine == 7 && self.color >> 24 != 0xFF;
++        let shade = !self.in_texture && flags & 3 == 3 && matches!(routine, 7 | 8) && self.color >> 24 != 0xFF;
+         if shade {
+             let ca = self.color >> 24;
+             let cb = self.color.to_le_bytes(); // [b, g, r, a]
+@@ -769,7 +773,9 @@ impl Surface {
+                     let d = &mut self.rgba[dst + x * 4..dst + x * 4 + 3];
+                     for i in 0..3 {
+                         let dv = u32::from(d[i]);
+-                        let prod = (u32::from(s[i]) * cr[i] >> 8) * dv >> 8;
++                        let source = u32::from(s[i]);
++                        let source = if routine == 7 { source * cr[i] >> 8 } else { source };
++                        let prod = source * dv >> 8;
+                         d[i] = ((dv * (255 - a) + prod * a) / 255) as u8;
+                     }
+                 }
+@@ -781,6 +787,10 @@ impl Surface {
+             let dst = ((dy as usize + y) * self.width + dx as usize) * 4;
+             let source = &img.rgba[src..src + w as usize * 4];
+             let target = &mut self.rgba[dst..dst + w as usize * 4];
++            if opaque_map {
++                target.copy_from_slice(source);
++                continue;
++            }
+             if skip_clear {
+                 // Tramos de texeles con alfa distinto de 0, mezclados igual que el resto.
+                 let mut x = 0;
+@@ -924,6 +934,7 @@ pub struct Runtime<'a> {
+     depth: u32,
+     /// Pila de llamadas en curso (para atribuir lo que falta).
+     pub stack: Vec<u32>,
++    draw_receivers: Vec<u32>,
+     /// Recortes 2D de la DLL (`p3_render::sgl_clip`, paridad con `ddraw_Dll.dll`).
+     pub clip: p3_render::sgl_clip::SglClip,
+     render_dest: u32,
+@@ -1005,6 +1016,8 @@ pub struct Runtime<'a> {
+     /// Textos dibujados (`sgl_DrawText`/`ui_render_text_at`) en orden: posición y texto. Las pruebas cotejan con ellos las cifras de
+     /// una página contra el cliente.
+     pub texts: Vec<(i32, i32, String)>,
++    pub collect_texts: bool,
++    labels: labels::LabelHints,
+     core: U32Map<core_table::CoreFn>,
+     hand: U32Map<hand_table::HandFn>,
+     sgl: U32Map<std::rc::Rc<str>>,
+@@ -1102,6 +1115,15 @@ struct CoreSide<'r, 'a> {
+ }
+ 
+ impl p3_core::economy::ops_misc::OpsHost for CoreSide<'_, '_> {
++    fn edge_scroll_cursor(&self, cursor: (u32, u32), (w, h): (u32, u32)) -> (u32, u32) {
++        let Some(edges) = self.rt.input.scroll_edge else { return cursor; };
++        let axis = |size: u32, low, high| {
++            if edges & low != 0 { 0 } else if edges & high != 0 { size.saturating_sub(1) } else { size / 2 }
++        };
++        (axis(w, 1u8, 4u8), axis(h, 2u8, 8u8))
++    }
++
++
+     fn call(&mut self, m: &mut dyn p3_core::flatmem::Mem, addr: u32, ecx: u32, args: &[u32]) -> u32 {
+         // La memoria del enlazador es siempre el mismo `PageMem`: se le llama directamente en vez de apilar un adaptador
+         // (`CoreMem`) que añadía un salto indirecto más a cada lectura y escritura de todo lo que cuelga de esta llamada.
+@@ -1701,6 +1723,7 @@ impl<'a> Runtime<'a> {
+             profile_from_frame: std::env::var("P3_UI_PROFILE_FROM").ok().and_then(|s| s.parse().ok()).unwrap_or(0),
+             depth: 0,
+             stack: Vec::new(),
++            draw_receivers: Vec::new(),
+             esps: Vec::new(),
+             force_frame: None,
+             clip: Default::default(),
+@@ -1751,7 +1774,9 @@ impl<'a> Runtime<'a> {
+             prof: std::env::var("P3_PROF").ok().and_then(|v| v.parse().ok()).unwrap_or(0),
+             aborted: false,
+             trace: std::env::var_os("P3_UI_TRACE").is_some(),
++            labels: Default::default(),
+             texts: Vec::new(),
++            collect_texts: true,
+             core: core_table::CORE.iter().chain(lib_lifted::LIB.iter()).chain(fix_lifted::FIX.iter()).chain(ship_panel_lifted::SHIPS.iter()).chain(names_lifted::NAMES.iter()).chain(newgame_lifted::NEWGAME.iter()).chain(script_lifted::SCRIPT.iter()).chain(display_lifted::DISPLAY.iter()).chain(ship_lifted::SHIP.iter()).chain(trade_lifted::TRADE.iter()).chain(shipyard_lifted::SHIPYARD.iter()).chain(ship_orders_lifted::SHIP_ORDERS.iter()).chain(church_lifted::CHURCH.iter()).chain(ayto_lifted::AYTO.iter()).chain(hanse_lifted::HANSE.iter()).chain(lender_lifted::LENDER.iter()).chain(barn_lifted::BARN.iter()).chain(office_lifted::OFFICE.iter()).chain(tavern_lifted::TAVERN.iter()).chain(grp_lib_lifted::GRP_LIB.iter()).chain(grp_lib_native::GRP_LIB_NATIVE.iter()).chain(grp_sea_lifted::GRP_SEA.iter()).chain(grp_ui_lifted::GRP_UI.iter()).chain(grp_ops_lifted::GRP_OPS.iter()).chain(grp_bat_lifted::GRP_BAT.iter()).chain(grp_tk_lifted::GRP_TK.iter()).chain(grp_cy_lifted::GRP_CY.iter()).chain(grp_cy2_lifted::GRP_CY2.iter()).chain(grp_bat2_lifted::GRP_BAT2.iter()).chain(grp_bat2_native::GRP_BAT2_NATIVE.iter()).chain(grp_lib2_lifted::GRP_LIB2.iter()).chain(grp_lib2_native::GRP_LIB2_NATIVE.iter()).chain(grp_snd_lifted::GRP_SND.iter()).chain(grp_rain_lifted::GRP_RAIN.iter()).chain(grp_sie_lifted::GRP_SIE.iter()).chain(activities_lifted::ACTIVITIES.iter()).chain(grp_nav_lifted::GRP_NAV.iter()).chain(grp_tat_lifted::GRP_TAT.iter()).chain(grp_sail_lifted::GRP_SAIL.iter()).chain(grp_bld_lifted::GRP_BLD.iter()).copied().collect(),
+             hand: hand_table::HAND.iter().copied().collect(),
+             sgl: U32Map::default(),
+@@ -2109,6 +2134,7 @@ impl<'a> Runtime<'a> {
+             Ok(r) => r,
+             Err(e) if e.is::<AbortRun>() => {
+                 self.stack.truncate(stack);
++                self.draw_receivers.truncate(stack);
+                 self.esps.truncate(esps);
+                 stall::pop(self.stack.len());
+                 self.sp = sp;
+@@ -2135,6 +2161,7 @@ impl<'a> Runtime<'a> {
+     pub fn reset_probe(&mut self) {
+         self.depth = 0;
+         self.stack.clear();
++        self.draw_receivers.clear();
+         self.esps.clear();
+         self.sp = STACK_TOP;
+         self.heap = HEAP_BASE;
+@@ -2365,6 +2392,7 @@ impl<'a> Runtime<'a> {
+             stall::push(self.stack.len(), f);
+         }
+         self.stack.push(f);
++        self.draw_receivers.push(ecx);
+         // `P3_PROF=n`: cada n llamadas imprime la pila de llamadas del original (para localizar bucles que no terminan).
+         if self.prof != 0 && self.calls % self.prof == 0 {
+             eprintln!("prof {} t={:?} ecx={ecx:#x} pila={:x?}", self.calls, clock::Instant::now(), self.stack);
+@@ -2503,6 +2531,7 @@ impl<'a> Runtime<'a> {
+             }
+         }
+         self.stack.pop();
++        self.draw_receivers.pop();
+         if stall::ON.load(std::sync::atomic::Ordering::Relaxed) {
+             stall::pop(self.stack.len());
+         }
+@@ -2595,7 +2624,19 @@ impl<'a> Runtime<'a> {
+ 
+     /// CRT y SGL sustituidos.
+     fn builtin(&mut self, m: &mut dyn p3_render::scene_math::Mem, f: u32, ecx: u32, esp: u32, arg: &dyn Fn(&mut dyn p3_render::scene_math::Mem, u32) -> u32) -> Option<u32> {
+-        let _ = ecx;
++        if let Some(result) = self.label_tooltip(m, f, ecx, esp) { return Some(result); }
++        if f == 0x420a10 { self.layout_town_info_column(m, esp); }
++        if f == 0x452600 && !self.collect_texts {
++            self.draw_map_labels(m, ecx);
++            return Some(0);
++        }
++        if f == 0x4538e0 && (arg(m, 0) != 0 || arg(m, 1) != 0) {
++            // Moving the old front buffer alone can leave labels trapped in
++            // the previous dirty region. Recompose the map after each pan.
++            m.w8(ecx + 0x2b2b, 1);
++            self.dispatch(m, 0x453df0, ecx, &[]);
++            return Some(0);
++        }
+         if let Some(name) = self.sgl.get(&f).cloned() {
+             return Some(self.sgl_call(m, &name, esp, arg));
+         }
+@@ -3629,6 +3670,11 @@ impl<'a> Runtime<'a> {
+             self.next_handle += 1;
+             // Ya se sabe que se descodifica: desde aquí es como una aplazada ya pedida (se puede soltar y rehacer).
+             let bytes = img.rgba.len();
++            if text.rsplit(['/', '\\']).next().is_some_and(|name| name.eq_ignore_ascii_case("Vollansichtskarte.bmp"))
++                && img.rgba.chunks_exact(4).all(|pixel| pixel[3] == 255)
++            {
++                self.assets.opaque_map = Some(self.next_handle);
++            }
+             self.assets.images.insert(self.next_handle, img);
+             self.assets.track(self.next_handle, PendingImage { raw: name.to_vec(), file: text.clone(), key: None, evicted: None }, bytes);
+         }
+@@ -4109,6 +4155,10 @@ impl<'a> Runtime<'a> {
+ 
+     fn blit_clipped(&mut self, source: u32, (sx, sy, dx, dy, w, h): (i32, i32, i32, i32, i32, i32)) {
+         for c in self.clip.passes(Some([dx, dy, dx + w, dy + h])) {
++            if self.target_tex.is_none() && !self.canvas_active && !self.labels.entries_empty() && !self.assets.fonts.contains_key(&source) {
++                let [l,t,r,b] = c.unwrap_or([dx,dy,dx+w,dy+h]);
++                self.labels.repaint([l.max(dx),t.max(dy),r.min(dx+w),b.min(dy+h)]);
++            }
+             let Some([cl, ct, cr, cb]) = c else {
+                 self.surface.blit(&mut self.assets, source, (sx, sy, dx, dy, w, h));
+                 continue;
+@@ -4139,6 +4189,9 @@ impl<'a> Runtime<'a> {
+     }
+ 
+     fn select_target(&mut self, d: u32) {
++        // The active texture lives in the drawing surface, outside assets.images.
++        // A nested text draw can select that same texture again.
++        if self.target_tex == Some(d) { return; }
+         let screen = d == 0 || d >= 0xFFFF_FFF0;
+         if !screen {
+             self.assets.materialize(d);
+@@ -4166,6 +4219,7 @@ impl<'a> Runtime<'a> {
+         }
+         if let Some(t) = new {
+             let Some(img) = self.assets.images.remove(&t) else { return };
++            if self.assets.opaque_map == Some(t) { self.assets.opaque_map = None; }
+             self.assets.pin(t);
+             let screen = std::mem::take(&mut self.surface.rgba);
+             self.screen_stash = Some((self.surface.width, self.surface.height, screen));
+@@ -4210,6 +4264,7 @@ impl<'a> Runtime<'a> {
+         }
+         let Some((id, buf, _)) = self.mem_tex.remove(&handle) else { return };
+         self.assets.own_mode.remove(&handle);
++        if self.assets.opaque_map == Some(handle) { self.assets.opaque_map = None; }
+         self.tex_store.free(id);
+         self.assets.pin(handle);
+         self.assets.pending.remove(&handle);
+@@ -4237,6 +4292,7 @@ impl<'a> Runtime<'a> {
+             }
+         }
+         self.assets.pin(handle);
++        if self.assets.opaque_map == Some(handle) { self.assets.opaque_map = None; }
+         self.assets.images.insert(handle, Image { width: w, height: h, rgba });
+     }
+ 
+@@ -4324,6 +4380,12 @@ impl<'a> Runtime<'a> {
+                 self.save_under_cursor(r.2, r.3, r.4, r.5);
+                 let source = self.surface.source;
+                 self.blit_clipped(source, r);
++                if let Some(index) = self.stack.iter().rposition(|&f| matches!(f, 0x4c74c0 | 0x464c80)) {
++                    let button = self.draw_receivers[index];
++                    if self.ship_sort_button(self.stack[index], button) {
++                        self.draw_ship_sort_caption(m, button);
++                    }
++                }
+                 0
+             }
+             "sgl_DrawLine" => {
+@@ -4351,15 +4413,38 @@ impl<'a> Runtime<'a> {
+                 if self.trace || std::env::var_os("P3_TEXTLOG").is_some() {
+                     eprintln!("  texto ({x},{y}) fuente {:#x} color {:#x}: {:?}", self.surface.font, self.surface.color, String::from_utf8_lossy(&text));
+                 }
+-                self.texts.push((x, y, String::from_utf8_lossy(&text).into_owned()));
++                if self.collect_texts {
++                    self.texts.push((x, y, String::from_utf8_lossy(&text).into_owned()));
++                }
+                 // El texto respeta la región de repintado igual que los bitmaps. Sin este recorte se vuelve a
+                 // componer el alfa de las letras sobre el fotograma anterior, fuera del fondo restaurado, y sus
+                 // bordes se saturan a blanco con cada fotograma.
+                 let handle = self.surface.font;
+-                let glyphs = self.assets.fonts.get(&handle).map(|f| f.draw(x, y, &text, self.surface.text_mode)).unwrap_or_default();
++                // WindowBase44 prepares its opening/closing animation in a
++                // shared texture. Child captions here use texture-local positions.
++                let previous = self.target_tex;
++                if self.stack.contains(&0x4c74c0) &&
++                    self.stack.iter().any(|&f| matches!(f, 0x440e50 | 0x440ed0)) {
++                    let cache = m.r32(0x6cbd94);
++                    if previous != Some(cache) {
++                        if !self.mem_tex.contains_key(&cache) { return 0; }
++                        self.select_target(cache);
++                        if self.target_tex != Some(cache) { return 0; }
++                    }
++                }
++                if let Some(i) = self.stack.iter().rposition(|&f| matches!(f, 0x4c74c0 | 0x464c80)) {
++                    if self.ship_sort_button(self.stack[i], self.draw_receivers[i]) {
++                        return 0;
++                    }
++                }
++                let bounds = self.point_label_bounds(m, x, y);
++                let glyphs = self.label_glyphs(x, y, &text, bounds);
+                 for [sx, sy, dx, dy, w, h] in glyphs {
+                     self.blit_clipped(handle, (sx, sy, dx, dy, w, h));
+                 }
++                if self.target_tex != previous {
++                    self.select_target(previous.unwrap_or(0xFFFF_FFFC));
++                }
+                 0
+             }
+             // `sgl_DrawText_Rect(x, y, rect*, texto)` (`ddraw_Dll` `0x0500F100`): como `sgl_DrawText`, recortado al rectángulo
+@@ -4375,7 +4460,7 @@ impl<'a> Runtime<'a> {
+                     eprintln!("  texto en rect ({x},{y}) {rect:?}: {:?}", String::from_utf8_lossy(&text));
+                 }
+                 let handle = self.surface.font;
+-                let glyphs = self.assets.fonts.get(&handle).map(|f| f.draw(x, y, &text, self.surface.text_mode)).unwrap_or_default();
++                let glyphs = self.label_glyphs(x, y, &text, Some(rect));
+                 for [sx, sy, dx, dy, w, h] in glyphs {
+                     let (l, t) = (dx.max(rect[0]), dy.max(rect[1]));
+                     let (rr, b) = ((dx + w).min(rect[2]), (dy + h).min(rect[3]));
+@@ -4387,10 +4472,11 @@ impl<'a> Runtime<'a> {
+             }
+             "sgl_StrLen" => {
+                 let p = arg(m, 0);
+-                let text = cstr(m, p);
+-                let w = self.assets.fonts.get(&s.font).map_or(0, |f| f.text_width(&text)) as u32;
++                let handle = s.font;
++                let text = self.tr_cstr(m, p);
++                let w = self.assets.fonts.get(&handle).map_or(0, |f| f.text_width(&text)) as u32;
+                 if self.trace {
+-                    eprintln!("  ancho {:?} fuente {:#x} = {w}", String::from_utf8_lossy(&text), s.font);
++                    eprintln!("  ancho {:?} fuente {:#x} = {w}", String::from_utf8_lossy(&text), handle);
+                 }
+                 w
+             }
+@@ -4411,6 +4497,7 @@ impl<'a> Runtime<'a> {
+                 }
+                 // Igual que `Assets::image` con las claves de `textures.ini`: los píxeles de la clave quedan transparentes.
+                 if flags & 7 == 7 {
++                    if self.assets.opaque_map == Some(h) { self.assets.opaque_map = None; }
+                     let [_, r, g, b] = (0xFF00_0000 | key).to_be_bytes();
+                     // Una imagen soltada que ya tenía otra clave aplicada: se rehace antes, para que queden las dos como si
+                     // nunca se hubiera soltado.
+@@ -4445,6 +4532,11 @@ impl<'a> Runtime<'a> {
+                 let new = self.load_texture_file(&name);
+                 self.assets.materialize(new);
+                 if let Some(img) = self.assets.images.remove(&new) {
++                    match self.assets.opaque_map {
++                        Some(id) if id == new => self.assets.opaque_map = Some(h),
++                        Some(id) if id == h => self.assets.opaque_map = None,
++                        _ => {}
++                    }
+                     self.assets.pin(new);
+                     self.assets.pin(h);
+                     self.assets.pending.remove(&h);
+diff --git a/reimpl/p3-mvp/src/ui_rt/win32.rs b/reimpl/p3-mvp/src/ui_rt/win32.rs
+index 8ecbd92..2550af0 100644
+--- a/reimpl/p3-mvp/src/ui_rt/win32.rs
++++ b/reimpl/p3-mvp/src/ui_rt/win32.rs
+@@ -123,6 +123,8 @@ pub fn key_lparam(scan: u8, extended: bool, was_down: bool, up: bool) -> u32 {
+ #[derive(Debug, Clone)]
+ pub struct InputState {
+     pub cursor: (i32, i32),
++    /// Browser edge zones, ordered left, up, right, down. None uses the desktop cursor.
++    pub scroll_edge: Option<u8>,
+     /// Tecla pulsada ahora (por código virtual; incluye `VK_LBUTTON`/`VK_RBUTTON`/`VK_MBUTTON`).
+     pub down: [bool; 256],
+     /// Bit bajo de `GetKeyState`: alterna con cada pulsación (bloq. mayús., bloq. núm.…).
+@@ -135,7 +137,7 @@ pub struct InputState {
+ 
+ impl Default for InputState {
+     fn default() -> Self {
+-        InputState { cursor: (0, 0), down: [false; 256], toggled: [false; 256], pressed_since: [false; 256], time_ms: None }
++        InputState { cursor: (0, 0), scroll_edge: None, down: [false; 256], toggled: [false; 256], pressed_since: [false; 256], time_ms: None }
+     }
+ }
+ 
+diff --git a/reimpl/p3-mvp/src/ui_rt/zoom.rs b/reimpl/p3-mvp/src/ui_rt/zoom.rs
+index d567c2a..d6fc864 100644
+--- a/reimpl/p3-mvp/src/ui_rt/zoom.rs
++++ b/reimpl/p3-mvp/src/ui_rt/zoom.rs
+@@ -23,6 +23,7 @@ fn always_incremental() -> bool {
+ 
+ pub struct Zoom {
+     pub enabled: bool,
++    pub wheel_zoom: bool,
+     percent: i32,
+     remainder: i32,
+     rect: [i32; 4],
+@@ -43,6 +44,7 @@ impl Default for Zoom {
+     fn default() -> Self {
+         Self {
+             enabled: false,
++            wheel_zoom: true,
+             percent: 100,
+             remainder: 0,
+             rect: [0; 4],
+@@ -307,16 +309,41 @@ impl super::Runtime<'_> {
+         self.surface.mode = canvas.mode;
+         self.surface.font = canvas.font;
+         self.surface.text_mode = canvas.text_mode;
++        // Keep the source canvas complete, then apply the window manager's
++        // popup exclusions in physical coordinates during composition.
++        let mut output_clip = p3_render::sgl_clip::SglClip::new();
++        let mask = output_clip.create_clipper();
++        output_clip.set_active(Some(mask));
++        output_clip.add_clip_rect([l, t, r, b]);
++        output_clip.set_mode(2);
++        let saved_clip = std::mem::replace(&mut self.clip, output_clip);
++        self.dispatch(m, 0x0046_21F0, 0, &[]);
++        let mut output_clip = std::mem::replace(&mut self.clip, saved_clip);
++        let regions = output_clip.passes(Some([l, t, r, b]));
++
+         let xs: Vec<usize> = (l..r).map(|x| self.zoom.source((x, t)).0 as usize * 4).collect();
+-        for y in t..b {
+-            let sy = self.zoom.source((l, y)).1 as usize * canvas.width * 4;
+-            let dst = (y as usize * self.surface.width + l as usize) * 4;
+-            for (x, &sx) in xs.iter().enumerate() {
+-                self.surface.rgba[dst + x * 4..dst + x * 4 + 4].copy_from_slice(&canvas.rgba[sy + sx..sy + sx + 4]);
++        let mirror = self.two_buffers && self.front.rgba.len() == self.surface.rgba.len();
++        let stride = self.surface.width * 4;
++        for [left, top, right, bottom] in regions.into_iter().flatten() {
++            for y in top..bottom {
++                let sy = self.zoom.source((left, y)).1 as usize * canvas.width * 4;
++                let start = y as usize * stride + left as usize * 4;
++                let end = y as usize * stride + right as usize * 4;
++                let row = &mut self.surface.rgba[start..end];
++                if self.zoom.percent == 100 {
++                    let src = sy + xs[(left - l) as usize];
++                    row.copy_from_slice(&canvas.rgba[src..src + row.len()]);
++                } else {
++                    for (pixel, &sx) in row.chunks_exact_mut(4).zip(&xs[(left - l) as usize..(right - l) as usize]) {
++                        pixel.copy_from_slice(&canvas.rgba[sy + sx..sy + sx + 4]);
++                    }
++                }
++                if mirror {
++                    self.front.rgba[start..end].copy_from_slice(row);
++                }
+             }
+         }
+         self.zoom.canvas = Some(canvas);
+-        self.zoom_mirror_scene();
+         result
+     }
+ 
+@@ -361,7 +388,7 @@ impl super::Runtime<'_> {
+     }
+ 
+     pub(super) fn zoom_wheel(&mut self, m: &mut dyn Mem, delta: i32, p: (i32, i32)) -> bool {
+-        if !self.zoom.enabled {
++        if !self.zoom.enabled || !self.zoom.wheel_zoom {
+             return false;
+         }
+         if !self.zoom_game_active(m) {
+diff --git a/reimpl/p3-web/src/input.rs b/reimpl/p3-web/src/input.rs
+index c2c12dd..2116ee1 100644
+--- a/reimpl/p3-web/src/input.rs
++++ b/reimpl/p3-web/src/input.rs
+@@ -9,6 +9,7 @@ pub const EV_WHEEL: u32 = 3;
+ pub const EV_KEY: u32 = 4;
+ pub const EV_FOCUS: u32 = 5;
+ pub const EV_QUIT: u32 = 6;
++pub const EV_SCROLL_EDGE: u32 = 7;
+ 
+ /// Evento ya decodificado. `Move` lleva la posición normalizada a `0..=65535` sobre el lienzo: el modo del juego puede cambiar
+ /// (resoluciones modernas) y la página no lo sabe.
+@@ -22,6 +23,7 @@ pub enum Event {
+     /// Código virtual de Windows ya traducido por la página.
+     Key { vk: u8, down: bool },
+     Focus(bool),
++    ScrollEdge(u8),
+     Quit,
+ }
+ 
+@@ -34,6 +36,7 @@ impl Event {
+             EV_KEY => Event::Key { vk: w[1] as u8, down: w[2] != 0 },
+             EV_FOCUS => Event::Focus(w[1] != 0),
+             EV_QUIT => Event::Quit,
++            EV_SCROLL_EDGE => Event::ScrollEdge((w[1] & 15) as u8),
+             _ => return None,
+         })
+     }
+@@ -95,8 +98,10 @@ pub fn apply(ev: Event, game: (usize, usize), input: &mut InputState, out: &mut
+             let lparam = win32::key_lparam(win32::scan_code(vk), win32::is_extended(vk), was, !down);
+             post(out, input, message, u32::from(generic), lparam);
+         }
++        Event::ScrollEdge(edges) => input.scroll_edge = Some(edges),
+         Event::Focus(on) => {
+             if !on {
++                input.scroll_edge = Some(0);
+                 for vk in 0..=255u8 {
+                     if input.down[usize::from(vk)] {
+                         input.set_key(vk, false);
+diff --git a/reimpl/p3-web/src/lib.rs b/reimpl/p3-web/src/lib.rs
+index e216beb..72af42d 100644
+--- a/reimpl/p3-web/src/lib.rs
++++ b/reimpl/p3-web/src/lib.rs
+@@ -265,7 +265,11 @@ pub fn wrap_audio_pump(rt: &mut Runtime<'_>, pump: AudioPump) {
+ 
+ /// Gancho de presentación (`sgl_SwapBuffer`) y de carga (`on_pump`), como `p3_client::original::attach`.
+ pub fn attach<H: WebHost + 'static>(rt: &mut Runtime<'_>, host: H) -> Result<(), String> {
++    // Keep the city compositor active at native scale; the wheel remains a UI input.
+     rt.zoom.enabled = true;
++    rt.zoom.wheel_zoom = false;
++    rt.collect_texts = false;
++    rt.input.scroll_edge = Some(0);
+     let (w, h) = (rt.surface.width as i32, rt.surface.height as i32);
+     let mut screen: SglScreen<screen::NativeScreen> = screen::init_screen(w, h, true)?;
+     let mut sgl_host = screen::NativeHost::default();

@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#172526"><title>Patrician III</title><link rel="icon" href="data:,"><link rel="stylesheet" href="./style.css">
+</head><body>
+<main id="launcher">
+  <header class="cover"><div class="cover-title"><span class="titleline">Patrician III</span><span>The Rise of the Hanse</span></div></header>
+  <div class="launcher-body">
+  <div class="tabs" role="tablist" aria-label="Разделы игры">
+    <button id="tab-game" role="tab" aria-selected="true" aria-controls="panel-game">Игра</button>
+    <button id="tab-guide" role="tab" aria-selected="false" aria-controls="panel-guide" tabindex="-1">Управление</button>
+  </div>
+  <section id="panel-game" role="tabpanel" aria-labelledby="tab-game"><h1>Войти в игру</h1>
+    <p>Выберите папку установленной Patrician III. Браузер сохранит игровые файлы на этом устройстве.</p>
+    <div class="actions"><button id="pick">Выбрать папку игры</button><button id="play" disabled>Играть</button></div>
+    <input id="folder" type="file" webkitdirectory multiple hidden>
+    <p id="files"></p><div id="module" hidden><label>Движок WebAssembly <input id="wasm" type="file" accept=".wasm"></label></div>
+    <div class="setting"><label for="language">Язык игры</label>
+    <select id="language" disabled><option value="eng">English</option><option value="rus">Русский</option></select>
+    <button id="addlanguage" disabled>Свой перевод…</button>
+    <input id="languagefile" type="file" accept=".cpr,.delta,.pack" aria-label="Архив перевода, русский патч или пакет текстов" hidden></div>
+    <label for="resolution">Разрешение игры</label>
+    <select id="resolution"><option value="saved">Как в настройках игры</option><option value="auto">По размеру экрана</option><option>1280×720</option><option>1920×1080</option><option>2560×1440</option></select>
+    <details id="savesbox"><summary>Сохранённые игры</summary>
+      <p>Выберите файлы .pat и .pst из папки save/Ein. Скачайте оба файла, чтобы перенести партию.</p>
+      <button id="import" disabled>Импортировать сохранения</button><input id="savefiles" type="file" accept=".pat,.pst" multiple hidden>
+      <ul id="saves"></ul></details>
+  </section>
+  <section id="panel-guide" role="tabpanel" aria-labelledby="tab-guide" tabindex="0" hidden>
+    <h1>Памятка по управлению</h1>
+    <h2>Город и море</h2>
+    <dl class="keys">
+      <dt><kbd>F5</kbd></dt><dd>Переключить мини-карту между окрестностями и всей Европой</dd>
+      <dt><kbd>F6</kbd></dt><dd>Открыть список судов</dd>
+      <dt><kbd>F7</kbd></dt><dd>Открыть личные письма</dd>
+      <dt><kbd>F8</kbd></dt><dd>Открыть морскую карту</dd>
+      <dt><kbd>←</kbd> <kbd>↑</kbd> <kbd>↓</kbd> <kbd>→</kbd></dt><dd>Переместить вид города или карты</dd>
+      <dt><kbd>Tab</kbd> / <kbd>Shift</kbd> + <kbd>Tab</kbd></dt><dd>Перейти к следующему или предыдущему своему судну либо городу с конторой</dd>
+    </dl>
+    <h2>Время и меню</h2>
+    <dl class="keys">
+      <dt><kbd>Pause</kbd></dt><dd>Приостановить или продолжить игру</dd>
+      <dt><kbd>+</kbd> / <kbd>−</kbd> на цифровой клавиатуре</dt><dd>Увеличить или уменьшить скорость игры</dd>
+      <dt><kbd>F12</kbd></dt><dd>Ускорить время до следующего события. Ещё одно нажатие останавливает ускорение</dd>
+      <dt><kbd>Esc</kbd></dt><dd>Закрыть игровое окно или открыть настройки. Во время вступления — пропустить ролики</dd>
+      <dt><kbd>Alt</kbd> + <kbd>Enter</kbd></dt><dd>Переключить полноэкранный режим</dd>
+    </dl>
+    <h2>Сенсорный экран</h2>
+    <p>Касание действует как левый щелчок. Для команды правой кнопки включите «Правый клик» в нижнем углу игрового экрана и коснитесь цели.</p>
+  </section>
+  <footer><span>Браузерная версия</span><a href="./notices.txt">Авторы и лицензии</a></footer>
+  </div>
+</main>
+<div id="message" role="status" aria-live="polite">Подготовка к запуску…</div>
+<div id="stage" hidden><canvas id="screen" width="800" height="600" tabindex="0" aria-label="Patrician III"></canvas>
+<div id="gamecontrols"><button id="full">На весь экран</button><label id="touch" hidden><input type="checkbox" id="right"> Правый клик</label></div></div>
+<script type="module" src="./tabs.js"></script><script type="module" src="./boot.js"></script></body></html>
