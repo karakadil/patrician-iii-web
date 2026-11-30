@@ -1,0 +1,15 @@
+# Patrician III Web
+
+> An unofficial browser edition of Patrician III: Rise of the Hanse by karakadil, based on dockiay’s Rust/WebAssembly port.
+
+The browser edition works with Patrician III GOG 1.1 game files. Choose the installed game folder, select the game language and resolution, then select Play. The engine downloads at first launch and updates automatically. Game files and saves are stored locally in the browser. Existing saves can be transferred by importing the matching .pat and .pst files together.
+
+## Pages
+
+- [English launcher](https://pat3.online/eng): Play instructions, controls, and updates in English.
+- [Русская версия](https://pat3.online/): Запуск игры, управление и обновления на русском.
+
+## References
+
+- [Credits and third-party notices](https://pat3.online/notices.txt): Attribution for the browser edition, the upstream engine, and its dependencies.
+- [Patrician III on GOG](https://www.gog.com/en/game/patrician_3): Original PC game.

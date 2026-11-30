@@ -1,16 +1,18 @@
+import {siteText} from './site-language.js';
+
 export async function playIntros(urls = []) {
   if (!urls.length) return;
   const dialog = document.createElement('dialog');
-  dialog.setAttribute('aria-label','Вступление Patrician III');
+  dialog.setAttribute('aria-label',siteText('Вступление Patrician III','Patrician III intro'));
   dialog.style.cssText = 'position:fixed;inset:0;width:100vw;height:100dvh;max-width:none;max-height:none;box-sizing:border-box;margin:0;border:0;padding:0;background:black;color:white;';
   const video = document.createElement('video');
   video.playsInline = true;
   video.style.cssText = 'display:block;width:100%;height:100%;object-fit:contain;';
   const skip = document.createElement('button');
-  skip.textContent = 'Пропустить вступление';
+  skip.textContent = siteText('Пропустить вступление','Skip intro');
   skip.style.cssText = 'position:absolute;right:1rem;bottom:1rem;';
   const resume = document.createElement('button');
-  resume.textContent = 'Воспроизвести';
+  resume.textContent = siteText('Воспроизвести','Play intro');
   resume.style.cssText = 'position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);';
   resume.hidden = true;
   dialog.append(video,resume,skip);

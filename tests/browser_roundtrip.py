@@ -6,6 +6,7 @@ Requires Python Playwright, Google Chrome, dist/, and public-shell/ for --shell.
 import argparse
 import hashlib
 import http.server
+import json
 import shutil
 import threading
 from functools import partial
@@ -19,19 +20,30 @@ parser.add_argument("game", type=Path)
 parser.add_argument("--shell", action="store_true")
 parser.add_argument("--check-language", action="store_true", help="Start offline in Russian, then switch back to English before loading the save")
 parser.add_argument("--check-labels", action="store_true", help="Also exercise a long Russian button caption and its native tooltip")
-parser.add_argument("--russian-pack", type=Path, help="Import an optional rus.pack alongside the installed Russian patch")
+parser.add_argument("--russian-pack", type=Path, help="Include an optional rus.pack in the selected game folder")
 parser.add_argument("--english-only", action="store_true", help="Import only the English engine and archive and select Russian without any language files")
 parser.add_argument("--export-dir", type=Path, help="Retain the exported PAT/PST pair in a new directory for native comparison")
 args = parser.parse_args()
 if args.check_labels:
     args.check_language = True
 game = args.game.resolve()
+site = root / ("public-shell" if args.shell else "dist")
+build = json.loads((site/"build.json").read_text(encoding="utf8"))
+engine_url = build.get("engineUrl")
+manual_engine = args.shell and not engine_url
 
 
 class StaticFiles(http.server.SimpleHTTPRequestHandler):
     # Deliberately no COOP/COEP headers to cover the service-worker bootstrap.
     def log_message(self, *unused):
         pass
+
+    def translate_path(self, path):
+        if path == "/eng":
+            path = "/eng/index.html"
+        if engine_url and path == engine_url:
+            return str(root/"dist/p3_web.wasm")
+        return super().translate_path(path)
 
 
 def game_click(page, x, y):
@@ -55,12 +67,12 @@ def load_first_save(page):
     return label
 
 
-site = root / ("public-shell" if args.shell else "dist")
 handler = partial(StaticFiles, directory=str(site))
 with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server, TemporaryDirectory() as tmp, sync_playwright() as pw:
     threading.Thread(target=server.serve_forever, daemon=True).start()
     browser = pw.chromium.launch(channel="chrome", headless=True)
     context = browser.new_context(viewport={"width":900, "height":675}, accept_downloads=True)
+    context.route("https://www.googletagmanager.com/**", lambda route: route.abort())
     if args.check_labels:
         # Use a deliberately oversized translation in this isolated profile.
         context.add_init_script("""const fetchFile = window.fetch;
@@ -89,38 +101,75 @@ with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server, Tempo
           };""")
     page = context.new_page()
     failures = []
+    engine_requests = []
     page.on("pageerror", lambda e: failures.append(str(e)))
+    page.on("request", lambda request: engine_requests.append(request.url) if request.url.endswith(".wasm") else None)
     page.set_default_timeout(90000)
     url = f"http://127.0.0.1:{server.server_port}/"
     page.goto(url)
+    page.wait_for_function("!document.querySelector('#pick').disabled")
     print("Static launcher opened", flush=True)
+    assert page.locator("#play").is_disabled()
+    assert not page.locator("#addlanguage, #languagefile").count()
+    page.get_by_role("link", name="Website in English").click()
+    assert page.url == f"{url}eng"
+    assert page.get_by_role("heading", name="How to play").is_visible()
+    assert page.locator("html").get_attribute("lang") == "en"
+    page.reload()
+    page.wait_for_function("!document.querySelector('#pick').disabled")
+    assert page.get_by_role("heading", name="How to play").is_visible()
+    page.get_by_role("link", name="Сайт на русском").click()
+    for alias in ("en", "eng"):
+        page.goto(f"{url}?lang={alias}")
+        page.wait_for_function("!document.querySelector('#pick').disabled")
+        assert page.url == f"{url}eng"
+        assert page.get_by_role("heading", name="How to play").is_visible()
+        assert page.input_value("#language") == "eng"
+    page.get_by_role("link", name="Сайт на русском").click()
+    assert page.url == url
+    page.reload()
+    page.wait_for_function("!document.querySelector('#pick').disabled")
+    assert page.get_by_role("heading", name="Как играть").is_visible()
     if args.english_only:
         page.select_option("#language", "rus")
         page.wait_for_function("!document.querySelector('#language').disabled")
-    if args.shell:
-        page.locator("#wasm").wait_for(state="visible")
-        page.locator("#wasm").set_input_files(root/"dist/p3_web.wasm")
-    page.wait_for_function("!document.querySelector('#import').disabled")
-    print("WASM ready", flush=True)
     assert page.evaluate("crossOriginIsolated")
     install_dir = game
-    if args.english_only:
+    if args.english_only or args.russian_pack:
         install_dir = Path(tmp)/"English GOG"
         install_dir.mkdir()
-        for name in ["Patrician3.exe", "Patrician3.exe.bak", "p2arch0_eng.cpr"]:
+        names = ["Patrician3.exe", "Patrician3.exe.bak", "p2arch0_eng.cpr"]
+        if not args.english_only:
+            names.extend(["p2arch1_eng.cpr", "p2arch0_eng.cpr.delta", "p2arch0_rus.cpr"])
+        for name in names:
             if (game/name).is_file():
                 shutil.copyfile(game/name, install_dir/name)
+        if args.russian_pack:
+            (install_dir/"idioma").mkdir()
+            shutil.copyfile(args.russian_pack.resolve(), install_dir/"idioma/rus.pack")
     page.locator("#folder").set_input_files(install_dir)
     page.wait_for_function("!document.querySelector('#play').disabled", timeout=180000)
     print("Installation mounted", flush=True)
     if args.english_only:
         assert page.input_value("#language") == "rus"
     if args.russian_pack:
-        page.locator("#languagefile").set_input_files(args.russian_pack.resolve())
+        page.select_option("#language", "rus")
         page.wait_for_function("document.querySelector('#language').value === 'rus' && !document.querySelector('#play').disabled")
     page.click("#savesbox summary")
     page.locator("#savefiles").set_input_files([game/"save/Ein/AUTO.pat", game/"save/Ein/AUTO.pst"])
     page.wait_for_function("document.querySelector('#saves').textContent.includes('AUTO.pst')")
+    assert not engine_requests
+    page.click("#play")
+    if manual_engine:
+        page.locator("#wasm").wait_for(state="visible")
+        page.locator("#wasm").set_input_files(root/"dist/p3_web.wasm")
+        page.click("#play")
+    if build.get("intros"):
+        page.get_by_role("button", name="Пропустить вступление").click()
+    page.locator("#stage").wait_for(state="visible")
+    if not manual_engine:
+        assert len(engine_requests) == 1
+    print("First Play initialized WASM and imported queued saves", flush=True)
     # Stop the origin before navigating again. Every subsequent frame, file and save is offline.
     server.shutdown()
     server.server_close()
@@ -141,7 +190,13 @@ with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server, Tempo
         # Compare the actual lettering of the book menu, away from the mouse pointer.
         menu_sample = "c => Array.from(c.getContext('2d').getImageData(285,211,80,16).data)"
         ru_menu = page.locator("#screen").evaluate(menu_sample)
-        page.wait_for_function("window.engineLogs.some(s => /^idioma rus: [1-9][0-9]{2,} cadenas traducidas/.test(s))")
+        if args.russian_pack:
+            page.wait_for_function("window.engineLogs.some(s => /^idioma rus: [1-9][0-9]{2,} cadenas traducidas/.test(s))")
+        else:
+            catalogue = json.loads((site/"ru-text.json").read_text(encoding="utf8"))
+            loaded = f"idioma rus: {len(catalogue)} cadenas traducidas (0 descartadas), 0 tablas"
+            page.wait_for_function("message => window.engineLogs.includes(message)", arg=loaded)
+            assert "69c6c8" in catalogue
         if args.check_labels:
             if args.english_only:
                 weights = page.evaluate("""async () => {
@@ -292,5 +347,7 @@ with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server, Tempo
         assert len(data)>1000 and int.from_bytes(data[:4],"little",signed=True)>0
         print(ext, len(data), hashlib.sha256(data).hexdigest(), flush=True)
     assert not failures, failures
+    if not manual_engine:
+        assert len(engine_requests) == 1
     print("PASS: import, origin isolation, offline restart, load, save, both exports", flush=True)
     browser.close()

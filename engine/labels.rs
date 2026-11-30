@@ -286,7 +286,7 @@ impl Runtime<'_> {
 
     pub(super) fn label_tooltip(&mut self, m: &mut dyn Mem, f: u32, ecx: u32, esp: u32) -> Option<u32> {
         if matches!(f, 0x473220 | 0x4751d0 | 0x473b20 | 0x4743f0) { self.labels.ship_window = ecx; }
-        if self.labels.entries.is_empty() || ecx == 0 { return None; }
+        if (self.labels.entries.is_empty() && self.town_route_target.is_none()) || ecx == 0 { return None; }
         // Only override the child's GetCurrentTooltipText called by the native
         // tooltip's visibility check and layout. Timing, placement and paint stay native.
         let parent = self.stack.iter().rev().nth(1)?;
@@ -294,8 +294,11 @@ impl Runtime<'_> {
         let vtable = m.r32(ecx);
         if f != m.r32(vtable.wrapping_add(0x100)) { return None; }
         let (x,y) = self.input.cursor;
-        let (_, full) = self.labels.entries.iter().rev().find(|(r,_)| x>=r[0] && x<r[2] && y>=r[1] && y<r[3])?;
-        let full = full.clone();
+        let full = if let Some(hint) = self.town_route_hint(m, ecx) {
+            hint.to_vec()
+        } else {
+            self.labels.entries.iter().rev().find(|(r,_)| x>=r[0] && x<r[2] && y>=r[1] && y<r[3])?.1.clone()
+        };
         let result = m.r32(esp+4);
         self.cstring_set(m, result, &full);
         Some(result)

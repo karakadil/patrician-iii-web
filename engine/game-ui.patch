@@ -1,11 +1,14 @@
 diff --git a/reimpl/p3-core/src/economy/ops_misc.rs b/reimpl/p3-core/src/economy/ops_misc.rs
-index 22adad9..6af53a1 100644
+index 22adad9..68d4d54 100644
 --- a/reimpl/p3-core/src/economy/ops_misc.rs
 +++ b/reimpl/p3-core/src/economy/ops_misc.rs
-@@ -18,6 +18,9 @@ const QUEUE: u32 = 0x006d_d730;
+@@ -18,6 +18,12 @@ const QUEUE: u32 = 0x006d_d730;
  const SCHED: u32 = 0x006d_d73c;
  
  pub trait OpsHost {
++    /// Paint the fast-forward map backdrop when the host provides its own renderer.
++    fn draw_event_overview(&mut self, _target: u32) -> bool { false }
++
 +    /// Position used only by the camera edge checks. Desktop callers use the actual cursor.
 +    fn edge_scroll_cursor(&self, cursor: (u32, u32), _size: (u32, u32)) -> (u32, u32) { cursor }
 +
@@ -31,10 +34,25 @@ index 6f30af4..c98af08 100644
              if c.cond(15) { pc = 0x58bcc6; continue; }
              pc = 0x58bcc1; continue;
 diff --git a/reimpl/p3-mvp/src/ui_rt/fix_lifted.rs b/reimpl/p3-mvp/src/ui_rt/fix_lifted.rs
-index 7001aa8..fd4fabd 100644
+index 7001aa8..8825e8c 100644
 --- a/reimpl/p3-mvp/src/ui_rt/fix_lifted.rs
 +++ b/reimpl/p3-mvp/src/ui_rt/fix_lifted.rs
-@@ -17487,6 +17487,7 @@ pub fn f_0044cbf0(m: &mut dyn Mem, host: &mut dyn OpsHost, regs: [u32; 8]) -> [u
+@@ -4408,7 +4408,13 @@ pub fn f_0042c770(m: &mut dyn Mem, host: &mut dyn OpsHost, regs: [u32; 8]) -> [u
+             pc = 0x42c784; continue;
+             }
+             0x42c784 => {
+-            c.set(1,32,rm(m,0x6cbdb8u32,32));
++            let sound_manager = m.r32(0x6cbdb8);
++            // Scene changes can bypass the building panel's normal close handler.
++            // Leave its audio environment before starting the new scene's atmosphere.
++            if sound_manager != 0 && m.r8(sound_manager + 0x1c5) != 0 {
++                host.call(m, 0x4436e0, sound_manager, &[0, 0]);
++            }
++            c.set(1,32,sound_manager);
+             c.push(m, 0x42c78f);
+             { let args = []; c.r[0] = host.call(m, 0x443940, c.r[1], &args); }
+             c.r[4] = c.r[4].wrapping_add(4);
+@@ -17487,6 +17493,7 @@ pub fn f_0044cbf0(m: &mut dyn Mem, host: &mut dyn OpsHost, regs: [u32; 8]) -> [u
  pub fn f_0044dce0(m: &mut dyn Mem, host: &mut dyn OpsHost, regs: [u32; 8]) -> [u32; 8] {
      let mut c = Cpu { r: regs, ..Cpu::default() };
      let mut pc: u32 = 0x44dce0;
@@ -42,7 +60,7 @@ index 7001aa8..fd4fabd 100644
      loop {
          match pc {
              0x44dce0 => {
-@@ -18240,8 +18241,12 @@ pub fn f_0044dce0(m: &mut dyn Mem, host: &mut dyn OpsHost, regs: [u32; 8]) -> [u
+@@ -18240,8 +18247,12 @@ pub fn f_0044dce0(m: &mut dyn Mem, host: &mut dyn OpsHost, regs: [u32; 8]) -> [u
              pc = 0x44e444; continue;
              }
              0x44e444 => {
@@ -57,7 +75,7 @@ index 7001aa8..fd4fabd 100644
              { let a = c.get(0,32); let r = c.dec(a,32); c.set(0,32,r); }
              { let a = c.get(7,32); c.sub(a,c.get(0,32),32); }
              if c.cond(12) { pc = 0x44e4b0; continue; }
-@@ -18315,7 +18320,7 @@ pub fn f_0044dce0(m: &mut dyn Mem, host: &mut dyn OpsHost, regs: [u32; 8]) -> [u
+@@ -18315,7 +18326,7 @@ pub fn f_0044dce0(m: &mut dyn Mem, host: &mut dyn OpsHost, regs: [u32; 8]) -> [u
              pc = 0x44e50f; continue;
              }
              0x44e50f => {
@@ -67,7 +85,7 @@ index 7001aa8..fd4fabd 100644
              if c.cond(15) { pc = 0x44e577; continue; }
              pc = 0x44e518; continue;
 diff --git a/reimpl/p3-mvp/src/ui_rt/mod.rs b/reimpl/p3-mvp/src/ui_rt/mod.rs
-index 7d135e2..b98d8d4 100644
+index 7d135e2..ceea6fd 100644
 --- a/reimpl/p3-mvp/src/ui_rt/mod.rs
 +++ b/reimpl/p3-mvp/src/ui_rt/mod.rs
 @@ -15,6 +15,7 @@
@@ -135,7 +153,118 @@ index 7d135e2..b98d8d4 100644
              if skip_clear {
                  // Tramos de texeles con alfa distinto de 0, mezclados igual que el resto.
                  let mut x = 0;
-@@ -924,6 +934,7 @@ pub struct Runtime<'a> {
+@@ -818,13 +828,53 @@ impl Surface {
+         }
+         let texture_mode = (flags >> 24) as u8;
+         let mode = assets.own_mode.get(&handle).copied().unwrap_or(if texture_mode == 0 { self.mode } else { texture_mode });
++        let [l, t, r, b] = [clip[0].max(dx).max(0), clip[1].max(dy).max(0),
++            clip[2].min(dx.saturating_add(w2)).min(self.width as i32),
++            clip[3].min(dy.saturating_add(h2)).min(self.height as i32)];
++        if r <= l || b <= t { return; }
++        let clip = [l, t, r, b];
++        #[cfg(target_endian = "little")]
++        {
++            // The SGL scaler treats RGB lanes symmetrically. Swizzle the two
++            // packed parameters so it can work on RGBA in place.
++            let swap_red_blue = |arg: u32| (arg & 0xff00ff00) | ((arg & 0xff) << 16) | ((arg >> 16) & 0xff);
++            // SAFETY: u32 accepts every bit pattern. Reuse the buffer only if
++            // align_to confirms that the words span all of its bytes.
++            let (src_prefix, source, src_suffix) = unsafe { img.rgba.align_to::<u32>() };
++            let (dst_prefix, target, dst_suffix) = unsafe { self.rgba.align_to_mut::<u32>() };
++            if src_prefix.is_empty() && src_suffix.is_empty() && dst_prefix.is_empty() && dst_suffix.is_empty() {
++                let color = swap_red_blue(self.color);
++                let routine = sgl::select_routine(mode, self.color, flags);
++                if (w, h, w2, h2) == (256, 256, 1024, 1024) && matches!(routine, 2..=4) {
++                    // The tiled weather overlays enlarge each mask exactly 4×.
++                    // Reuse every expanded scanline for up to four output rows.
++                    let mut row = [0; 1024];
++                    let row = &mut row[..(r - l) as usize];
++                    let mut last_source_y = -1;
++                    for y in t..b {
++                        let source_y = sy + (y - dy) / 4;
++                        if source_y != last_source_y {
++                            let start = source_y as usize * img.width + sx as usize;
++                            for (i, pixel) in row.iter_mut().enumerate() {
++                                *pixel = source[start + ((l - dx) as usize + i) / 4];
++                            }
++                            last_source_y = source_y;
++                        }
++                        let start = y as usize * self.width + l as usize;
++                        blit::scaled_alpha_row(&mut target[start..start + row.len()], row, color);
++                    }
++                } else {
++                    let tex = sgl::Texture { pixels: source, pitch: img.width, key: swap_red_blue(key), flags };
++                    let st = sgl::BlitState { mode, color, clip: Some(clip) };
++                    let mut out = sgl::Surface { pixels: target, pitch: self.width };
++                    sgl::draw_scaled_rect(&mut out, &tex, &st, (img.width as u32, img.height as u32), (sx, sy), (dx, dy), (w, h), (w2, h2));
++                }
++                return;
++            }
++        }
+         let px = |p: &[u8]| u32::from_le_bytes([p[2], p[1], p[0], p[3]]);
+         let src: Vec<u32> = img.rgba.chunks_exact(4).map(px).collect();
+         let mut dst: Vec<u32> = self.rgba.chunks_exact(4).map(px).collect();
+-        let clip = [clip[0].max(0), clip[1].max(0), clip[2].min(self.width as i32), clip[3].min(self.height as i32)];
+-        if clip[2] <= clip[0] || clip[3] <= clip[1] {
+-            return;
+-        }
+         let tex = sgl::Texture { pixels: &src, pitch: img.width, key, flags };
+         let st = sgl::BlitState { mode, color: self.color, clip: Some(clip) };
+         let mut out = sgl::Surface { pixels: &mut dst, pitch: self.width };
+@@ -892,6 +942,52 @@ impl Surface {
+ /// Carga del desenrollado que corta una ejecución agotada (ver [`Runtime::call`]).
+ struct AbortRun;
+ 
++#[derive(Clone, Copy)]
++struct TownRouteTarget {
++    map: u32,
++    popup: u32,
++    point: [i32; 2],
++    id: u32,
++}
++
++struct LoadingScreen {
++    frame: Surface,
++    percent: u8,
++    failed: bool,
++}
++
++impl LoadingScreen {
++    fn draw(&mut self, assets: &mut Assets, percent: u8) {
++        self.percent = percent;
++        let frame = &mut self.frame;
++        let center = frame.width as i32 / 2;
++        let width = (frame.width as i32 / 4).clamp(150, 360);
++        let y = frame.height as i32 - (frame.height as i32 / 19).max(28);
++        let x = center - width / 2;
++
++        frame.color = 0xff241a14;
++        frame.fill(center - 27, y - 25, 54, 21);
++        frame.fill(x, y, width, 9);
++        frame.color = 0xff9f7b50;
++        frame.fill(x, y, width, 1);
++        frame.fill(x, y + 8, width, 1);
++        frame.fill(x, y, 1, 9);
++        frame.fill(x + width - 1, y, 1, 9);
++        frame.color = 0xffd5ac71;
++        frame.fill(x + 2, y + 2, (width - 4) * i32::from(percent) / 100, 5);
++        frame.text_mode = 3;
++        frame.color = 0xffffe0aa;
++        frame.text(assets, center, y - 23, format!("{percent}%").as_bytes());
++    }
++}
++
++struct CursorBlit {
++    source: u32,
++    color: u32,
++    mode: u8,
++    rect: (i32, i32, i32, i32, i32, i32),
++}
++
+ pub struct Runtime<'a> {
+     pub assets: Assets<'a>,
+     pub surface: Surface,
+@@ -924,6 +1020,7 @@ pub struct Runtime<'a> {
      depth: u32,
      /// Pila de llamadas en curso (para atribuir lo que falta).
      pub stack: Vec<u32>,
@@ -143,7 +272,36 @@ index 7d135e2..b98d8d4 100644
      /// Recortes 2D de la DLL (`p3_render::sgl_clip`, paridad con `ddraw_Dll.dll`).
      pub clip: p3_render::sgl_clip::SglClip,
      render_dest: u32,
-@@ -1005,6 +1016,8 @@ pub struct Runtime<'a> {
+@@ -942,8 +1039,8 @@ pub struct Runtime<'a> {
+     screen_is_front: bool,
+     /// El delantero recibió algo desde la última presentación (si no, se presenta el trasero entero).
+     front_fresh: bool,
+-    /// Fondo del búfer trasero bajo el cursor del ratón (lo dibuja `screen_list_run_frame` al final, `0x4B8E11` → `0x4AD540`):
+-    /// (era el delantero, x, y, ancho, alto, píxeles). Se repone tras presentar para que el trasero no guarde el cursor.
++    cursor_blits: Vec<CursorBlit>,
++    // Pixels restored after presenting the transient game cursor.
+     cursor_under: Vec<(bool, usize, usize, usize, usize, Vec<u8>)>,
+     /// En este fotograma se dibujó directamente en el delantero (desplazamiento de carta o ciudad con `sgl_Blt` y la franja
+     /// nueva). El trasero no lo recibe; tras presentar se copia el delantero entero al trasero para que las zonas sucias que se
+@@ -983,6 +1080,17 @@ pub struct Runtime<'a> {
+     /// Avisos de diagnóstico (función ausente, importación o SGL sin sustituto, aborto) para clientes sin salida de error, como el
+     /// navegador. Con `Some`, cada aviso se entrega una vez.
+     pub diag: Option<Box<dyn FnMut(String)>>,
++    /// The player's local calendar time, in Win32 SYSTEMTIME order.
++    pub local_time: Option<Box<dyn Fn() -> Option<[u16; 8]>>>,
++    /// The original fast-forward backdrop scaled to the current game resolution.
++    event_overview: Option<Image>,
++    event_overview_drawn: bool,
++    town_route_art: Option<(bool, Surface)>,
++    town_route_target: Option<TownRouteTarget>,
++    town_route_press: Option<u32>,
++    town_route_point_buf: u32,
++    town_route_visual: Option<(u32, usize)>,
++    town_route_id: u32,
+     /// Bloques de `malloc`/`new` vivos (dirección → tamaño redondeado) y listas libres por tamaño (`heap_take`/`heap_free`).
+     heap_blocks: U32Map<u32>,
+     /// `.ini` del CPR ya analizados (ruta → tabla; `None` si el archivo no existe). Ver [`Runtime::ini_value`].
+@@ -1005,6 +1113,8 @@ pub struct Runtime<'a> {
      /// Textos dibujados (`sgl_DrawText`/`ui_render_text_at`) en orden: posición y texto. Las pruebas cotejan con ellos las cifras de
      /// una página contra el cliente.
      pub texts: Vec<(i32, i32, String)>,
@@ -152,7 +310,17 @@ index 7d135e2..b98d8d4 100644
      core: U32Map<core_table::CoreFn>,
      hand: U32Map<hand_table::HandFn>,
      sgl: U32Map<std::rc::Rc<str>>,
-@@ -1102,6 +1115,15 @@ struct CoreSide<'r, 'a> {
+@@ -1034,6 +1144,9 @@ pub struct Runtime<'a> {
+     pub on_present: Option<win32::Present>,
+     /// Recoge eventos durante cargas largas sin presentar ni ejecutar otro frame.
+     pub on_pump: Option<Box<dyn FnMut(&mut std::collections::VecDeque<win32::Msg>, &mut win32::InputState) -> bool>>,
++    /// Mutes the output while the original loading screen is visible.
++    pub on_loading_audio: Option<Box<dyn Fn(bool)>>,
++    loading_screen: Option<LoadingScreen>,
+     /// `CreateProcessA` del juego: solo lo usa la introducción (`game_main_window_initialize` `0x00463821`:
+     /// `binkplay.exe Intro_1.bik Intro_2.bik Intro_3.bik /d408 /b2 /k ...`, y luego espera con `WaitForSingleObject`).
+     /// Recibe la línea de órdenes y devuelve si lanzó (y esperó) el proceso; sin gancho, falla como hasta ahora y no hay intro.
+@@ -1102,6 +1215,19 @@ struct CoreSide<'r, 'a> {
  }
  
  impl p3_core::economy::ops_misc::OpsHost for CoreSide<'_, '_> {
@@ -165,10 +333,14 @@ index 7d135e2..b98d8d4 100644
 +    }
 +
 +
++    fn draw_event_overview(&mut self, target: u32) -> bool {
++        self.rt.draw_event_overview(target)
++    }
++
      fn call(&mut self, m: &mut dyn p3_core::flatmem::Mem, addr: u32, ecx: u32, args: &[u32]) -> u32 {
          // La memoria del enlazador es siempre el mismo `PageMem`: se le llama directamente en vez de apilar un adaptador
          // (`CoreMem`) que añadía un salto indirecto más a cada lectura y escritura de todo lo que cuelga de esta llamada.
-@@ -1701,6 +1723,7 @@ impl<'a> Runtime<'a> {
+@@ -1701,6 +1827,7 @@ impl<'a> Runtime<'a> {
              profile_from_frame: std::env::var("P3_UI_PROFILE_FROM").ok().and_then(|s| s.parse().ok()).unwrap_or(0),
              depth: 0,
              stack: Vec::new(),
@@ -176,7 +348,31 @@ index 7d135e2..b98d8d4 100644
              esps: Vec::new(),
              force_frame: None,
              clip: Default::default(),
-@@ -1751,7 +1774,9 @@ impl<'a> Runtime<'a> {
+@@ -1710,6 +1837,7 @@ impl<'a> Runtime<'a> {
+             front: Surface::new(0, 0, [0, 0, 0, 255]),
+             front_fresh: false,
+             cursor_under: Vec::new(),
++            cursor_blits: Vec::new(),
+             front_direct: false,
+             screen_is_front: false,
+             canvas_active: false,
+@@ -1730,6 +1858,15 @@ impl<'a> Runtime<'a> {
+             call_limit: 2_000_000,
+             missing_log: std::env::var_os("P3_MISSING").is_some(),
+             diag: None,
++            local_time: None,
++            event_overview: None,
++            event_overview_drawn: false,
++            town_route_art: None,
++            town_route_target: None,
++            town_route_press: None,
++            town_route_point_buf: 0,
++            town_route_visual: None,
++            town_route_id: 0,
+             heap_blocks: U32Map::default(),
+             ini_cache: HashMap::new(),
+             sgl_log: std::env::var_os("P3_SGL_LOG").is_some(),
+@@ -1751,7 +1888,9 @@ impl<'a> Runtime<'a> {
              prof: std::env::var("P3_PROF").ok().and_then(|v| v.parse().ok()).unwrap_or(0),
              aborted: false,
              trace: std::env::var_os("P3_UI_TRACE").is_some(),
@@ -186,7 +382,98 @@ index 7d135e2..b98d8d4 100644
              core: core_table::CORE.iter().chain(lib_lifted::LIB.iter()).chain(fix_lifted::FIX.iter()).chain(ship_panel_lifted::SHIPS.iter()).chain(names_lifted::NAMES.iter()).chain(newgame_lifted::NEWGAME.iter()).chain(script_lifted::SCRIPT.iter()).chain(display_lifted::DISPLAY.iter()).chain(ship_lifted::SHIP.iter()).chain(trade_lifted::TRADE.iter()).chain(shipyard_lifted::SHIPYARD.iter()).chain(ship_orders_lifted::SHIP_ORDERS.iter()).chain(church_lifted::CHURCH.iter()).chain(ayto_lifted::AYTO.iter()).chain(hanse_lifted::HANSE.iter()).chain(lender_lifted::LENDER.iter()).chain(barn_lifted::BARN.iter()).chain(office_lifted::OFFICE.iter()).chain(tavern_lifted::TAVERN.iter()).chain(grp_lib_lifted::GRP_LIB.iter()).chain(grp_lib_native::GRP_LIB_NATIVE.iter()).chain(grp_sea_lifted::GRP_SEA.iter()).chain(grp_ui_lifted::GRP_UI.iter()).chain(grp_ops_lifted::GRP_OPS.iter()).chain(grp_bat_lifted::GRP_BAT.iter()).chain(grp_tk_lifted::GRP_TK.iter()).chain(grp_cy_lifted::GRP_CY.iter()).chain(grp_cy2_lifted::GRP_CY2.iter()).chain(grp_bat2_lifted::GRP_BAT2.iter()).chain(grp_bat2_native::GRP_BAT2_NATIVE.iter()).chain(grp_lib2_lifted::GRP_LIB2.iter()).chain(grp_lib2_native::GRP_LIB2_NATIVE.iter()).chain(grp_snd_lifted::GRP_SND.iter()).chain(grp_rain_lifted::GRP_RAIN.iter()).chain(grp_sie_lifted::GRP_SIE.iter()).chain(activities_lifted::ACTIVITIES.iter()).chain(grp_nav_lifted::GRP_NAV.iter()).chain(grp_tat_lifted::GRP_TAT.iter()).chain(grp_sail_lifted::GRP_SAIL.iter()).chain(grp_bld_lifted::GRP_BLD.iter()).copied().collect(),
              hand: hand_table::HAND.iter().copied().collect(),
              sgl: U32Map::default(),
-@@ -2109,6 +2134,7 @@ impl<'a> Runtime<'a> {
+@@ -1769,6 +1908,8 @@ impl<'a> Runtime<'a> {
+             input: Default::default(),
+             on_present: None,
+             on_pump: None,
++            on_loading_audio: None,
++            loading_screen: None,
+             on_create_process: None,
+             display: Default::default(),
+             video_options: Default::default(),
+@@ -1938,15 +2079,16 @@ impl<'a> Runtime<'a> {
+     }
+ 
+     /// `sgl_SwapBuffer`: llama al gancho de presentación; si pide salir, encola `WM_QUIT` (una vez).
+-    fn present(&mut self) {
++    fn present(&mut self, m: &mut dyn p3_render::scene_math::Mem) {
+         let Some(mut hook) = self.on_present.take() else { return };
+         let tramo = stall::tag("superposiciones");
+         // Se muestra el delantero. Las pantallas que componen en el trasero y presentan sin pasar por `present_frame` no lo
+         // tocan: entonces se copia el trasero entero.
+         let two = self.two_buffers && self.target_tex.is_none() && !self.canvas_active;
++        let event_overview_drawn = std::mem::take(&mut self.event_overview_drawn);
+         if two {
+             self.screen_buffer(self.render_dest);
+-            if !self.front_fresh || self.front.rgba.len() != self.surface.rgba.len() {
++            if !self.front_fresh || (event_overview_drawn && !self.screen_is_front) || self.front.rgba.len() != self.surface.rgba.len() {
+                 if self.screen_is_front {
+                     if self.front.rgba.len() == self.surface.rgba.len() {
+                         self.surface.rgba.copy_from_slice(&self.front.rgba);
+@@ -1969,6 +2111,33 @@ impl<'a> Runtime<'a> {
+             }
+             eprintln!("búferes: {n} píxeles distintos {bb:?} delantero_vigente={} zonas={:?}", self.screen_is_front, self.clip.passes(None));
+         }
++        // Save selection has an inlined copy of the splash redraw before
++        // load_save_screen_load_game_file. Both paths use the same presentation.
++        let loading_frame = cfg!(target_arch = "wasm32") &&
++            self.stack.iter().zip(&self.esps).rev().take(6).any(|(&f, &esp)| {
++                f == 0x4349a0 || (f == 0x4bb460 && m.r32(esp) == 0x432abd)
++            });
++        if loading_frame {
++            if self.loading_screen.is_none() {
++                if let Some(notify) = &self.on_loading_audio { notify(true); }
++                let sound_manager = m.r32(0x6cbdb8);
++                self.stop_loading_music(m, sound_manager);
++                let base = if two && !self.screen_is_front { &self.front } else { &self.surface };
++                let mut frame = Surface::new(0, 0, [0; 4]);
++                (frame.width, frame.height, frame.rgba) = (base.width, base.height, base.rgba.clone());
++                frame.font = m.r32(crate::navmap::font_handle(1) + 0x98);
++                let mut loading = LoadingScreen { frame, percent: 0, failed: false };
++                loading.draw(&mut self.assets, 0);
++                self.loading_screen = Some(loading);
++            }
++        } else if let Some(mut loading) = self.loading_screen.take() {
++            if !loading.failed && loading.percent < 100 {
++                loading.draw(&mut self.assets, 100);
++                hook(&loading.frame, &mut self.messages, &mut self.input);
++            }
++            if let Some(notify) = &self.on_loading_audio { notify(false); }
++        }
++        self.compose_cursor(two);
+         self.language.refresh(self.presents);
+         let overlay = if !(self.language.enabled && self.language.open) {
+             self.language.close_frame();
+@@ -1980,15 +2149,15 @@ impl<'a> Runtime<'a> {
+             copy.rgba = rgba;
+             self.language_overlay(&copy)
+         };
+-        let shown = match &overlay {
+-            Some(o) => o,
+-            None if two && !self.screen_is_front => &self.front,
+-            None => &self.surface,
+-        };
++        let screen = if two && !self.screen_is_front { &self.front } else { &self.surface };
++        let shown = self.loading_screen.as_ref().map(|loading| &loading.frame)
++            .or(overlay.as_ref()).unwrap_or(screen);
+         drop(tramo);
+         let tramo = stall::tag("al-presentar");
+         let keep = hook(shown, &mut self.messages, &mut self.input);
+         drop(tramo);
++
++        self.restore_under_cursor();
+         if two && std::mem::take(&mut self.front_direct) && self.front.rgba.len() == self.surface.rgba.len() {
+             if self.screen_is_front {
+                 self.front.rgba.copy_from_slice(&self.surface.rgba);
+@@ -1996,7 +2165,6 @@ impl<'a> Runtime<'a> {
+                 self.surface.rgba.copy_from_slice(&self.front.rgba);
+             }
+         }
+-        self.restore_under_cursor();
+         if stall::ON.load(std::sync::atomic::Ordering::Relaxed) {
+             stall::frame_end(self.presents);
+         }
+@@ -2109,6 +2277,7 @@ impl<'a> Runtime<'a> {
              Ok(r) => r,
              Err(e) if e.is::<AbortRun>() => {
                  self.stack.truncate(stack);
@@ -194,7 +481,7 @@ index 7d135e2..b98d8d4 100644
                  self.esps.truncate(esps);
                  stall::pop(self.stack.len());
                  self.sp = sp;
-@@ -2135,6 +2161,7 @@ impl<'a> Runtime<'a> {
+@@ -2135,6 +2304,7 @@ impl<'a> Runtime<'a> {
      pub fn reset_probe(&mut self) {
          self.depth = 0;
          self.stack.clear();
@@ -202,7 +489,77 @@ index 7d135e2..b98d8d4 100644
          self.esps.clear();
          self.sp = STACK_TOP;
          self.heap = HEAP_BASE;
-@@ -2365,6 +2392,7 @@ impl<'a> Runtime<'a> {
+@@ -2231,22 +2401,56 @@ impl<'a> Runtime<'a> {
+     }
+ 
+     fn dispatch(&mut self, m: &mut dyn p3_render::scene_math::Mem, f: u32, ecx: u32, args: &[u32]) -> u32 {
+-        if self.profile.is_none() || self.menus.frames < self.profile_from_frame {
+-            return self.dispatch_inner(m, f, ecx, args);
+-        }
+-        self.profile_children.push(0);
+-        let start = clock::Instant::now();
+-        let value = self.dispatch_inner(m, f, ecx, args);
+-        let elapsed = start.elapsed().as_nanos();
+-        let children = self.profile_children.pop().unwrap();
+-        if let Some(parent) = self.profile_children.last_mut() { *parent += elapsed; }
+-        let row = self.profile.as_mut().unwrap().entry(f).or_default();
+-        row.0 += 1;
+-        row.1 += elapsed.saturating_sub(children);
+-        row.2 += elapsed;
++        let value = if self.profile.is_none() || self.menus.frames < self.profile_from_frame {
++            self.dispatch_inner(m, f, ecx, args)
++        } else {
++            self.profile_children.push(0);
++            let start = clock::Instant::now();
++            let value = self.dispatch_inner(m, f, ecx, args);
++            let elapsed = start.elapsed().as_nanos();
++            let children = self.profile_children.pop().unwrap();
++            if let Some(parent) = self.profile_children.last_mut() { *parent += elapsed; }
++            let row = self.profile.as_mut().unwrap().entry(f).or_default();
++            row.0 += 1;
++            row.1 += elapsed.saturating_sub(children);
++            row.2 += elapsed;
++            value
++        };
++        if cfg!(target_arch = "wasm32") && self.loading_screen.is_some() {
++            self.update_loading_progress(f, value);
++        }
+         value
+     }
+ 
++    fn update_loading_progress(&mut self, f: u32, result: u32) {
++        // The original splash has no progress counter. These milestones follow
++        // completed save I/O, world setup, layout, and town initialization.
++        let Some(loading) = &mut self.loading_screen else { return };
++        let percent = match f {
++            0x547be0 if result as u8 != 0 => 15, // Read the save header.
++            0x5476e0 if result as u8 != 0 => 35, // Restore the saved world.
++            0x42da50 => 40, // Load the world configuration.
++            0x45bcb0 => 54, // Set up the sea chart.
++            0x441240 => 68, // Initialize the side panels.
++            0x429a40 => 78, // Apply the game layout.
++            0x424d50 => 91, // Initialize the main game resources.
++            0x42aae0 => 100, // The town is ready to display.
++            0x4335b0 if result as u8 == 0 => {
++                loading.failed = true;
++                return;
++            }
++            _ => return,
++        };
++        if percent <= loading.percent { return; }
++        loading.draw(&mut self.assets, percent);
++        if let Some(hook) = &mut self.on_present {
++            if !hook(&loading.frame, &mut self.messages, &mut self.input) &&
++                !self.messages.iter().any(|message| message.message == win32::WM_QUIT) {
++                self.post_message(win32::WM_QUIT, 0, 0);
++            }
++        }
++    }
++
+     fn dispatch_inner(&mut self, m: &mut dyn p3_render::scene_math::Mem, f: u32, ecx: u32, args: &[u32]) -> u32 {
+         // Llamante de `p3_core::lifted` sin argumentos deducidos: ya empujó el retorno; el llamado usa su pila.
+         // Con argumentos: si el llamante elevado ya los dejó en su pila (retorno empujado en la última palabra escrita y los argumentos
+@@ -2365,6 +2569,7 @@ impl<'a> Runtime<'a> {
              stall::push(self.stack.len(), f);
          }
          self.stack.push(f);
@@ -210,7 +567,15 @@ index 7d135e2..b98d8d4 100644
          // `P3_PROF=n`: cada n llamadas imprime la pila de llamadas del original (para localizar bucles que no terminan).
          if self.prof != 0 && self.calls % self.prof == 0 {
              eprintln!("prof {} t={:?} ecx={ecx:#x} pila={:x?}", self.calls, clock::Instant::now(), self.stack);
-@@ -2503,6 +2531,7 @@ impl<'a> Runtime<'a> {
+@@ -2385,6 +2590,7 @@ impl<'a> Runtime<'a> {
+                 // puede impedir que una simulación más lenta llegue a él.
+                 let frame_time = self.input.time_ms;
+                 let keep = pump(&mut self.messages, &mut self.input);
++
+                 self.input.time_ms = frame_time;
+                 self.on_pump = Some(pump);
+                 if !keep {
+@@ -2503,6 +2709,7 @@ impl<'a> Runtime<'a> {
              }
          }
          self.stack.pop();
@@ -218,13 +583,36 @@ index 7d135e2..b98d8d4 100644
          if stall::ON.load(std::sync::atomic::Ordering::Relaxed) {
              stall::pop(self.stack.len());
          }
-@@ -2595,7 +2624,19 @@ impl<'a> Runtime<'a> {
+@@ -2595,7 +2802,42 @@ impl<'a> Runtime<'a> {
  
      /// CRT y SGL sustituidos.
      fn builtin(&mut self, m: &mut dyn p3_render::scene_math::Mem, f: u32, ecx: u32, esp: u32, arg: &dyn Fn(&mut dyn p3_render::scene_math::Mem, u32) -> u32) -> Option<u32> {
 -        let _ = ecx;
 +        if let Some(result) = self.label_tooltip(m, f, ecx, esp) { return Some(result); }
 +        if f == 0x420a10 { self.layout_town_info_column(m, esp); }
++        if f == 0x5b7390 {
++            self.remember_town_route_target(m, ecx, esp);
++        }
++        if f == 0x5b7570 && self.town_route_target.is_some_and(|target| target.popup == ecx) {
++            self.town_route_target = None;
++            self.town_route_visual = None;
++        }
++        // Add the whole button to the dirty region when its state changes.
++        if f == 0x5b77f0 {
++            self.invalidate_town_route_button(m);
++        }
++        // The town popup has finished painting and is about to restore its render target.
++        if f == 0x4bb9b0 && m.r32(esp) == 0x5b803a {
++            self.draw_town_route_button(m);
++        }
++        // Match the accelerator's ship and town projection to the actual video mode.
++        if f == 0x401300 && ecx == m.r32(0x6cba64) {
++            let (width, height) = (m.r32(0x6dcce0), m.r32(0x6dcce4));
++            m.w32(ecx + 0x14, 0);
++            m.w32(ecx + 0x18, 0);
++            m.w32(ecx + 0x2c, width);
++            m.w32(ecx + 0x30, height);
++        }
 +        if f == 0x452600 && !self.collect_texts {
 +            self.draw_map_labels(m, ecx);
 +            return Some(0);
@@ -239,7 +627,18 @@ index 7d135e2..b98d8d4 100644
          if let Some(name) = self.sgl.get(&f).cloned() {
              return Some(self.sgl_call(m, &name, esp, arg));
          }
-@@ -3629,6 +3670,11 @@ impl<'a> Runtime<'a> {
+@@ -3250,6 +3492,10 @@ impl<'a> Runtime<'a> {
+             // los baños, `0x5B1D80`): sin audio en el enlazador; 0 es lo que devuelve el original sin dispositivo (`[esi+0x68] == 0`, `0x44347C`).
+             // Con mezclador (`self.miles.mixer`, cliente nativo) se ejecuta el original sobre `miles.rs`.
+             0x0044_36E0 | 0x0044_39B0 | 0x0044_3150 if self.miles.mixer.is_none() => 0,
++            0x0044_29D0 if cfg!(target_arch = "wasm32") => {
++                self.stop_loading_music(m, ecx);
++                0
++            }
+             // get_merchant_reputation_in_town_int `0x4F9580` (thiscall del comerciante; ciudad): `Merchant+0x2FC+4·ciudad` truncado, con
+             // tope 0x7FFF por encima de 32758.0 (`0x672F58`) y 0 si la ciudad no existe.
+             0x004F_9580 => {
+@@ -3629,6 +3875,11 @@ impl<'a> Runtime<'a> {
              self.next_handle += 1;
              // Ya se sabe que se descodifica: desde aquí es como una aplazada ya pedida (se puede soltar y rehacer).
              let bytes = img.rgba.len();
@@ -251,8 +650,369 @@ index 7d135e2..b98d8d4 100644
              self.assets.images.insert(self.next_handle, img);
              self.assets.track(self.next_handle, PendingImage { raw: name.to_vec(), file: text.clone(), key: None, evicted: None }, bytes);
          }
-@@ -4109,6 +4155,10 @@ impl<'a> Runtime<'a> {
+@@ -3874,7 +4125,7 @@ impl<'a> Runtime<'a> {
+                     if self.on_present.is_none() {
+                         break win32::Msg { hwnd: win32::MAIN_HWND, message: win32::WM_QUIT, ..Default::default() };
+                     }
+-                    self.present();
++                    self.present(m);
+                 };
+                 for (k, w) in x.words().into_iter().enumerate() {
+                     m.w32(msg + 4 * k as u32, w);
+@@ -3886,6 +4137,7 @@ impl<'a> Runtime<'a> {
+             // `DispatchMessageA(msg)`: al mapa de mensajes de la ventana principal (`game_window.rs`).
+             "DispatchMessageA" => {
+                 let p = arg(m, 0);
++                if self.town_route_mouse(m, p) { return 0; }
+                 self.dispatch_window_message(m, p)
+             }
+             // `GetKeyboardState(buf)` y `ToAscii(vk, scan, estado, buf, flags)` de `virtual_key_to_ascii` (`0x004C0F50`).
+@@ -3945,6 +4197,15 @@ impl<'a> Runtime<'a> {
+                 1
+             }
+             "timeGetTime" => self.time_get_time(),
++            "GetLocalTime" => {
++                let dest = arg(m, 0);
++                let time = self.local_time.as_ref().and_then(|clock| clock());
++                // A host without a calendar clock must not leave a bogus :00 or :30 on the stack.
++                for (index, value) in time.unwrap_or([0, 0, 0, 0, 0, 0xffff, 0, 0]).into_iter().enumerate() {
++                    m.w16(dest + index as u32 * 2, value);
++                }
++                0
++            },
+             // Secciones críticas: el enlazador es de un solo hilo. `InterlockedExchange(dst, v)` devuelve el valor anterior.
+             "EnterCriticalSection" | "LeaveCriticalSection" | "InitializeCriticalSection" | "DeleteCriticalSection" => 0,
+             "InterlockedExchange" => {
+@@ -4060,37 +4321,48 @@ impl<'a> Runtime<'a> {
+         self.loaded_tex.insert(h);
+     }
  
+-    /// `sgl_SetRenderDest`: cambia la superficie de dibujo entre la pantalla y una textura (devuelve la imagen de la anterior a
+-    /// `assets.images` y a su copia de `tex_store`).
+-    /// `sgl_DrawBitmapRect` con los recortes 2D de la DLL: una pasada por rectángulo del recortador o del rectángulo de
+-    /// recorte (`SglClip::passes`), como los rasterizadores de `ddraw_Dll` (`0x05001A90`/`0x05001DD0`).
+-    /// El cursor del ratón se dibuja en el búfer trasero, recortado a las zonas sucias (su posición vieja y la nueva), y
+-    /// `present_frame` copia esas zonas al delantero. La posición vieja solo se limpia si alguna ventana repinta debajo; en avance
+-    /// rápido la pantalla de juego sale de la lista (`0x4239C0`) y nadie repinta la ciudad, así que el trasero acumulaba una
+-    /// pluma por fotograma y la copia de la zona vieja la devolvía al delantero (filas de plumas al mover el ratón). Se guarda
+-    /// el fondo del trasero antes de cada dibujo del cursor y se repone tras presentar: el delantero recibe el cursor y el
+-    /// trasero sigue limpio, como si el cursor fuera una capa aparte. Solo con dos búferes (con uno, el trasero es lo que se ve).
+-    fn save_under_cursor(&mut self, dx: i32, dy: i32, w: i32, h: i32) {
+-        if !self.two_buffers || self.target_tex.is_some() || self.canvas_active {
+-            return;
+-        }
+-        // Cursor: `0x4AD540` llamado directamente desde `screen_list_run_frame` (`0x4B8A40`), no desde una ventana.
+-        let n = self.stack.len();
+-        let cursor = (1..n).rev().take(8).any(|k| self.stack[k] == 0x004A_D540 && self.stack[k - 1] == 0x004B_8A40);
+-        if !cursor {
+-            return;
+-        }
+-        let (sw, sh) = (self.surface.width as i32, self.surface.height as i32);
+-        let (l, t, r, b) = (dx.max(0), dy.max(0), (dx + w).min(sw), (dy + h).min(sh));
+-        if r <= l || b <= t || self.surface.rgba.len() != (sw * sh * 4) as usize {
+-            return;
++    fn queue_cursor(&mut self, rect: (i32, i32, i32, i32, i32, i32)) -> bool {
++        if self.on_present.is_none() || self.target_tex.is_some() || self.canvas_active {
++            return false;
+         }
+-        let (l, t, rw, rh, sw) = (l as usize, t as usize, (r - l) as usize, (b - t) as usize, sw as usize);
+-        let mut px = Vec::with_capacity(rw * rh * 4);
+-        for y in t..t + rh {
+-            px.extend_from_slice(&self.surface.rgba[(y * sw + l) * 4..(y * sw + l + rw) * 4]);
++        let cursor = self.stack.windows(2).rev().take(7)
++            .any(|pair| pair == [0x004b8a40, 0x004ad540]);
++        if cursor {
++            let surface = &self.surface;
++            self.cursor_blits.push(CursorBlit {
++                source: surface.source,
++                color: surface.color,
++                mode: surface.mode,
++                rect,
++            });
+         }
+-        self.cursor_under.push((self.screen_is_front, l, t, rw, rh, px));
++        cursor
++    }
++
++    fn compose_cursor(&mut self, two_buffers: bool) {
++        if self.cursor_blits.is_empty() { return; }
++        // Dirty rectangles have already reached the display buffer. Blend
++        // the cursor against that finished scene, including the weather.
++        let alternate = two_buffers && !self.screen_is_front;
++        let target = if alternate { &mut self.front } else { &mut self.surface };
++        let was_front = self.screen_is_front || alternate;
++        let (sw, sh) = (target.width, target.height);
++        let saved = (target.color, target.mode, target.last_blit);
++        for cursor in self.cursor_blits.drain(..) {
++            let (_, _, x, y, w, h) = cursor.rect;
++            let (l, t, r, b) = (x.max(0), y.max(0), (x + w).min(sw as i32), (y + h).min(sh as i32));
++            if r <= l || b <= t || target.rgba.len() != sw * sh * 4 { continue; }
++            let (l, t, rw, rh) = (l as usize, t as usize, (r - l) as usize, (b - t) as usize);
++            let mut pixels = Vec::with_capacity(rw * rh * 4);
++            for y in t..t + rh {
++                let start = (y * sw + l) * 4;
++                pixels.extend_from_slice(&target.rgba[start..start + rw * 4]);
++            }
++            self.cursor_under.push((was_front, l, t, rw, rh, pixels));
++            (target.color, target.mode) = (cursor.color, cursor.mode);
++            target.blit(&mut self.assets, cursor.source, cursor.rect);
++        }
++        (target.color, target.mode, target.last_blit) = saved;
+     }
+ 
+     /// Repone, en orden inverso, el fondo guardado por [`Runtime::save_under_cursor`] en el búfer donde se dibujó el cursor.
+@@ -4107,8 +4379,260 @@ impl<'a> Runtime<'a> {
+         }
+     }
+ 
++    // The game uses the same absolute map point for showing information and
++    // routing to the port. Store it in world coordinates in case the map moves.
++    fn town_route_scroll(m: &mut dyn p3_render::scene_math::Mem, map: u32) -> [i32; 2] {
++        [
++            i32::from(m.r16(map + 0x29e4) as i16),
++            i32::from(m.r16(map + 0x29e6) as i16) - m.r32(map + 0x18) as i32,
++        ]
++    }
++
++    fn remember_town_route_target(&mut self, m: &mut dyn p3_render::scene_math::Mem, popup: u32, esp: u32) {
++        if m.r8(popup + 0x48) != 0 { return; }
++        self.town_route_target = None;
++        // Only the town-info open call inside the sea map's mouse handler.
++        if m.r8(esp + 8) != 0 { return; }
++        let Some(index) = self.stack.len().checked_sub(2) else { return };
++        if self.stack[index] != 0x4499d0 { return; }
++        let map = self.draw_receivers[index];
++        let [sx, sy] = Self::town_route_scroll(m, map);
++        let event_point = m.r32(self.esps[index] + 4);
++        let point = [m.r32(event_point) as i32 + sx, m.r32(event_point + 4) as i32 + sy];
++        self.town_route_id = self.town_route_id.wrapping_add(1).max(1);
++        self.town_route_target = Some(TownRouteTarget { map, popup, point, id: self.town_route_id });
++    }
++
++    fn selected_town_route_ship(m: &mut dyn p3_render::scene_math::Mem) -> bool {
++        let sidebar = m.r32(0x6ce6d0);
++        let ships = m.r32(0x6dd7a4);
++        if sidebar == 0 || ships == 0 { return false; }
++        let list = m.r32(sidebar + 0xa0);
++        let ship_count = u32::from(m.r16(0x6dd894));
++        let count = m.r32(sidebar + 0xac).min(ship_count);
++        if list == 0 || count == 0 { return false; }
++        // Selection layout used by ship_side_menu_get_ship_list (0x4885a0).
++        let (start, end) = if m.r8(sidebar + 0xb0) == 8 {
++            let selected = m.r32(sidebar + 0x5238);
++            if selected >= count { return false; }
++            (selected, selected + 1)
++        } else {
++            (0, count)
++        };
++        let player = m.r32(0x6dfc14);
++        (start..end).any(|i| {
++            let ship = u32::from(m.r16(list + 2 * i));
++            ship < ship_count && u32::from(m.r8(ships + 0x180 * ship)) == player
++        })
++    }
++
++    fn open_town_route_target(&self, m: &mut dyn p3_render::scene_math::Mem) -> Option<TownRouteTarget> {
++        let target = self.town_route_target?;
++        (m.r32(0x6e553c) == target.popup && m.r32(0x6cbdd8) == target.map &&
++            m.r8(target.popup + 0x48) != 0 && m.r8(target.map + 0x48) != 0).then_some(target)
++    }
++
++    fn town_route_rect(&self, m: &mut dyn p3_render::scene_math::Mem, target: TownRouteTarget) -> [i32; 4] {
++        let left = m.r32(target.popup + 0x14) as i32 + 32;
++        let close_button = target.popup + 0xa4;
++        let center = (m.r32(close_button + 0x18) + m.r32(close_button + 0x30) / 2) as i32;
++        let width = self.town_route_art.as_ref().map_or(128, |(_, art)| art.width as i32);
++        [left, center - 9, left + width, center + 9]
++    }
++
++    fn town_route_contains(rect: [i32; 4], (x, y): (i32, i32)) -> bool {
++        x >= rect[0] && x < rect[2] && y >= rect[1] && y < rect[3]
++    }
++
++    fn town_route_russian(&self) -> bool {
++        self.language.options.get(self.language.active).is_some_and(|(code, _)| code == "rus")
++    }
++
++    fn town_route_hint(&self, m: &mut dyn p3_render::scene_math::Mem, window: u32) -> Option<&'static [u8]> {
++        let target = self.open_town_route_target(m)?;
++        if target.popup != window || Self::selected_town_route_ship(m) ||
++            !Self::town_route_contains(self.town_route_rect(m, target), self.input.cursor) {
++            return None;
++        }
++        // "Выберите корабль" in the game's Russian code page (Windows-1251).
++        Some(if self.town_route_russian() { b"\xc2\xfb\xe1\xe5\xf0\xe8\xf2\xe5 \xea\xee\xf0\xe0\xe1\xeb\xfc" } else { b"Select a ship" })
++    }
++
++    fn town_route_mouse(&mut self, m: &mut dyn p3_render::scene_math::Mem, msg: u32) -> bool {
++        let event = m.r32(msg + 4);
++        if !matches!(event, win32::WM_LBUTTONDOWN | win32::WM_LBUTTONDBLCLK | win32::WM_LBUTTONUP) {
++            return false;
++        }
++        let lparam = m.r32(msg + 12);
++        let cursor = (i32::from(lparam as i16), i32::from((lparam >> 16) as i16));
++        let target = self.open_town_route_target(m)
++            .filter(|&target| Self::town_route_contains(self.town_route_rect(m, target), cursor));
++        if event == win32::WM_LBUTTONUP {
++            let Some(pressed) = self.town_route_press.take() else { return false };
++            if let Some(target) = target.filter(|target| target.id == pressed && Self::selected_town_route_ship(m)) {
++                self.route_to_open_town(m, target);
++            }
++            return true;
++        }
++        self.town_route_press = target.map(|target| target.id);
++        target.is_some()
++    }
++
++    fn prepare_town_route_art(&mut self, m: &mut dyn p3_render::scene_math::Mem, russian: bool) {
++        if self.town_route_art.as_ref().is_some_and(|(language, _)| *language == russian) { return; }
++        let file = "images/bttn_standard.tga";
++        let Some(texture) = self.assets.file_transient(file.as_bytes()).and_then(|data| decode(&data, file)) else { return };
++        if texture.width != 256 || texture.height < 54 { return; }
++        let handle = m.r32(crate::navmap::font_handle(1) + 0x98);
++        let Some(font) = self.assets.fonts.get(&handle) else { return };
++        let caption: Vec<u8> = if russian {
++            "Проложить маршрут".chars().map(|ch| {
++                if ch.is_ascii() { ch as u8 } else { (ch as u32 - 0x0410 + 0xc0) as u8 }
++            }).collect()
++        } else { b"Plot route".to_vec() };
++        // The building side menus use Button4 in buttons.ini, TEX16032:
++        // eight-pixel end caps around the center, in three 18-pixel rows.
++        let width = (font.text_width(&caption) + 16).clamp(128, 256) as usize;
++        let mut sprite = Surface::new(width, 72, [0, 0, 0, 0]);
++        let text_y = (18 - font.cell.1 as i32) / 2;
++        let states: [(usize, u32); 4] = [(0, 0xff000000), (0, 0xff0c2ae0), (18, 0xff000000), (36, 0xff757575)];
++        let glyphs = font.draw(width as i32 / 2, text_y, &caption, 3);
++        let Some(atlas) = self.assets.image(handle) else { return };
++        for (index, (texture_y, color)) in states.into_iter().enumerate() {
++            for y in 0..18 {
++                let src = (texture_y + y) * texture.width * 4;
++                let dst = (index * 18 + y) * width * 4;
++                let middle_end = dst + (width - 8) * 4;
++                sprite.rgba[dst..middle_end]
++                    .copy_from_slice(&texture.rgba[src..src+(width - 8) * 4]);
++                sprite.rgba[middle_end..dst+width*4]
++                    .copy_from_slice(&texture.rgba[src+248*4..src+256*4]);
++            }
++            let [_, red, green, blue] = color.to_be_bytes();
++            for &[sx, sy, x, y, w, h] in &glyphs {
++                for dy in 0..h {
++                    if !(0..18).contains(&(y + dy)) { continue; }
++                    for dx in 0..w {
++                        if !(0..width as i32).contains(&(x + dx)) { continue; }
++                        let src = ((sy + dy) as usize * atlas.width + (sx + dx) as usize) * 4;
++                        let dst = ((index * 18 + (y + dy) as usize) * width + (x + dx) as usize) * 4;
++                        let ink_alpha = u32::from(atlas.rgba[src + 3]);
++                        if ink_alpha == 0 { continue; }
++                        // The center of the original button is translucent.
++                        // Composite the glyph over it, including its opacity.
++                        let paper_alpha = u32::from(sprite.rgba[dst + 3]) * (255 - ink_alpha);
++                        let alpha = ink_alpha * 255 + paper_alpha;
++                        for (channel, ink) in [red, green, blue].into_iter().enumerate() {
++                            let paper = u32::from(sprite.rgba[dst + channel]);
++                            sprite.rgba[dst + channel] =
++                                ((u32::from(ink) * ink_alpha * 255 + paper * paper_alpha) / alpha) as u8;
++                        }
++                        sprite.rgba[dst + 3] = ((alpha + 127) / 255) as u8;
++                    }
++                }
++            }
++        }
++        self.town_route_art = Some((russian, sprite));
++    }
++
++    fn town_route_row(&self, m: &mut dyn p3_render::scene_math::Mem, target: TownRouteTarget, rect: [i32; 4]) -> usize {
++        if !Self::selected_town_route_ship(m) { 3 }
++        else if !Self::town_route_contains(rect, self.input.cursor) { 0 }
++        else if self.town_route_press == Some(target.id) { 2 }
++        else { 1 }
++    }
++
++    fn invalidate_town_route_button(&mut self, m: &mut dyn p3_render::scene_math::Mem) {
++        let Some(target) = self.open_town_route_target(m) else { return };
++        self.prepare_town_route_art(m, self.town_route_russian());
++        let rect = self.town_route_rect(m, target);
++        let visual = (target.id, self.town_route_row(m, target, rect));
++        if self.town_route_visual != Some(visual) {
++            self.town_route_visual = Some(visual);
++            self.clip.add_clip_rect(rect);
++        }
++    }
++
++    fn draw_town_route_button(&mut self, m: &mut dyn p3_render::scene_math::Mem) {
++        let Some(target) = self.open_town_route_target(m) else { return };
++        let Some((_, art)) = self.town_route_art.as_ref() else { return };
++        let rect = self.town_route_rect(m, target);
++        let [left, top, right, bottom] = rect;
++        let row = self.town_route_row(m, target, rect);
++        let (width, height) = (self.surface.width, self.surface.height);
++        for clip in self.clip.passes(Some(rect)) {
++            let [l, t, r, b] = clip.unwrap_or(rect);
++            for y in t.max(top).max(0)..b.min(bottom).min(height as i32) {
++                for x in l.max(left).max(0)..r.min(right).min(width as i32) {
++                    let src = (((y - top) as usize + 18 * row) * art.width + (x - left) as usize) * 4;
++                    let dst = (y as usize * width + x as usize) * 4;
++                    let alpha = u32::from(art.rgba[src + 3]);
++                    for c in 0..3 {
++                        let fg = u32::from(art.rgba[src + c]);
++                        let bg = u32::from(self.surface.rgba[dst + c]);
++                        self.surface.rgba[dst + c] = ((fg * alpha + bg * (255 - alpha) + 127) / 255) as u8;
++                    }
++                }
++            }
++        }
++    }
++
++    fn route_to_open_town(&mut self, m: &mut dyn p3_render::scene_math::Mem, target: TownRouteTarget) {
++        let [sx, sy] = Self::town_route_scroll(m, target.map);
++        let [world_x, world_y] = target.point;
++        let vtable = m.r32(target.popup);
++        let close = m.r32(vtable + 0x118);
++        self.dispatch(m, close, target.popup, &[]);
++        if self.town_route_point_buf == 0 {
++            self.town_route_point_buf = self.heap_take(8);
++        }
++        let point = self.town_route_point_buf;
++        m.w32(point, (world_x - sx) as u32);
++        m.w32(point + 4, (world_y - sy) as u32);
++        // The chart's port order handler used by a right click on a town.
++        // Running the order directly avoids changing the live cursor and hover state.
++        self.dispatch(m, 0x455b50, target.map, &[point]);
++    }
++
++    fn draw_event_overview(&mut self, target: u32) -> bool {
++        self.select_target(target);
++        let (width, height) = (self.surface.width, self.surface.height);
++        if !self.event_overview.as_ref().is_some_and(|image| (image.width, image.height) == (width, height)) {
++            let file = match (width, height) {
++                (800, 600) => "images/Vollansichtskarte800.bmp",
++                (1024, 768) => "images/Vollansichtskarte1024.bmp",
++                (1280, 1024) => "images/Vollansichtskarte1280.bmp",
++                _ => "images/Vollansichtskarte.bmp",
++            };
++            let Some(source) = self.assets.file_transient(file.as_bytes()).and_then(|data| decode(&data, file)) else {
++                return false;
++            };
++            self.event_overview = Some(if (source.width, source.height) == (width, height) {
++                source
++            } else {
++                let mut rgba = Vec::with_capacity(width * height * 4);
++                for row in 0..height {
++                    for col in 0..width {
++                        let src = (row * source.height / height * source.width + col * source.width / width) * 4;
++                        rgba.extend_from_slice(&source.rgba[src..src + 4]);
++                    }
++                }
++                Image { width, height, rgba }
++            });
++        }
++        let image = self.event_overview.as_ref().unwrap();
++        self.surface.rgba.copy_from_slice(&image.rgba);
++        self.clip.add_clip_rect([0, 0, width as i32, height as i32]);
++        self.event_overview_drawn = true;
++        true
++    }
++
      fn blit_clipped(&mut self, source: u32, (sx, sy, dx, dy, w, h): (i32, i32, i32, i32, i32, i32)) {
          for c in self.clip.passes(Some([dx, dy, dx + w, dy + h])) {
 +            if self.target_tex.is_none() && !self.canvas_active && !self.labels.entries_empty() && !self.assets.fonts.contains_key(&source) {
@@ -262,7 +1022,7 @@ index 7d135e2..b98d8d4 100644
              let Some([cl, ct, cr, cb]) = c else {
                  self.surface.blit(&mut self.assets, source, (sx, sy, dx, dy, w, h));
                  continue;
-@@ -4139,6 +4189,9 @@ impl<'a> Runtime<'a> {
+@@ -4139,6 +4663,9 @@ impl<'a> Runtime<'a> {
      }
  
      fn select_target(&mut self, d: u32) {
@@ -272,7 +1032,7 @@ index 7d135e2..b98d8d4 100644
          let screen = d == 0 || d >= 0xFFFF_FFF0;
          if !screen {
              self.assets.materialize(d);
-@@ -4166,6 +4219,7 @@ impl<'a> Runtime<'a> {
+@@ -4166,6 +4693,7 @@ impl<'a> Runtime<'a> {
          }
          if let Some(t) = new {
              let Some(img) = self.assets.images.remove(&t) else { return };
@@ -280,7 +1040,7 @@ index 7d135e2..b98d8d4 100644
              self.assets.pin(t);
              let screen = std::mem::take(&mut self.surface.rgba);
              self.screen_stash = Some((self.surface.width, self.surface.height, screen));
-@@ -4210,6 +4264,7 @@ impl<'a> Runtime<'a> {
+@@ -4210,6 +4738,7 @@ impl<'a> Runtime<'a> {
          }
          let Some((id, buf, _)) = self.mem_tex.remove(&handle) else { return };
          self.assets.own_mode.remove(&handle);
@@ -288,7 +1048,7 @@ index 7d135e2..b98d8d4 100644
          self.tex_store.free(id);
          self.assets.pin(handle);
          self.assets.pending.remove(&handle);
-@@ -4237,6 +4292,7 @@ impl<'a> Runtime<'a> {
+@@ -4237,6 +4766,7 @@ impl<'a> Runtime<'a> {
              }
          }
          self.assets.pin(handle);
@@ -296,8 +1056,30 @@ index 7d135e2..b98d8d4 100644
          self.assets.images.insert(handle, Image { width: w, height: h, rgba });
      }
  
-@@ -4324,6 +4380,12 @@ impl<'a> Runtime<'a> {
-                 self.save_under_cursor(r.2, r.3, r.4, r.5);
+@@ -4250,7 +4780,7 @@ impl<'a> Runtime<'a> {
+             && self.two_buffers
+             && self.target_tex.is_none()
+             && !self.canvas_active
+-            && matches!(name, "sgl_Blt" | "sgl_DrawBitmapRect" | "sgl_FillSolidRect" | "sgl_DrawText" | "sgl_DrawText_Rect" | "ui_render_text_at" | "sgl_DrawLine")
++            && matches!(name, "sgl_Blt" | "sgl_DrawBitmapRect" | "sgl_StretchBitmapRect" | "sgl_FillSolidRect" | "sgl_DrawText" | "sgl_DrawText_Rect" | "ui_render_text_at" | "sgl_DrawLine")
+         {
+             self.front_direct = true;
+         }
+@@ -4293,7 +4823,7 @@ impl<'a> Runtime<'a> {
+                     }
+                     self.dispatch(m, 0x0054_AA70, 0x006D_F2F0, &[rec]);
+                 }
+-                self.on_screen(|rt| rt.present());
++                self.on_screen(|rt| rt.present(m));
+                 0
+             }
+             // `sgl_GrabScreen(2, 0)`: atajo Ctrl+S del original (`present_frame` `0x004B9029`, tras `CreateDirectoryA("grabs")`).
+@@ -4321,9 +4851,15 @@ impl<'a> Runtime<'a> {
+             }
+             "sgl_DrawBitmapRect" => {
+                 let r = (i(m, 0), i(m, 1), i(m, 2), i(m, 3), i(m, 4), i(m, 5));
+-                self.save_under_cursor(r.2, r.3, r.4, r.5);
++                if self.queue_cursor(r) { return 0; }
                  let source = self.surface.source;
                  self.blit_clipped(source, r);
 +                if let Some(index) = self.stack.iter().rposition(|&f| matches!(f, 0x4c74c0 | 0x464c80)) {
@@ -309,7 +1091,7 @@ index 7d135e2..b98d8d4 100644
                  0
              }
              "sgl_DrawLine" => {
-@@ -4351,15 +4413,38 @@ impl<'a> Runtime<'a> {
+@@ -4351,15 +4887,38 @@ impl<'a> Runtime<'a> {
                  if self.trace || std::env::var_os("P3_TEXTLOG").is_some() {
                      eprintln!("  texto ({x},{y}) fuente {:#x} color {:#x}: {:?}", self.surface.font, self.surface.color, String::from_utf8_lossy(&text));
                  }
@@ -350,7 +1132,7 @@ index 7d135e2..b98d8d4 100644
                  0
              }
              // `sgl_DrawText_Rect(x, y, rect*, texto)` (`ddraw_Dll` `0x0500F100`): como `sgl_DrawText`, recortado al rectángulo
-@@ -4375,7 +4460,7 @@ impl<'a> Runtime<'a> {
+@@ -4375,7 +4934,7 @@ impl<'a> Runtime<'a> {
                      eprintln!("  texto en rect ({x},{y}) {rect:?}: {:?}", String::from_utf8_lossy(&text));
                  }
                  let handle = self.surface.font;
@@ -359,7 +1141,7 @@ index 7d135e2..b98d8d4 100644
                  for [sx, sy, dx, dy, w, h] in glyphs {
                      let (l, t) = (dx.max(rect[0]), dy.max(rect[1]));
                      let (rr, b) = ((dx + w).min(rect[2]), (dy + h).min(rect[3]));
-@@ -4387,10 +4472,11 @@ impl<'a> Runtime<'a> {
+@@ -4387,10 +4946,11 @@ impl<'a> Runtime<'a> {
              }
              "sgl_StrLen" => {
                  let p = arg(m, 0);
@@ -374,7 +1156,7 @@ index 7d135e2..b98d8d4 100644
                  }
                  w
              }
-@@ -4411,6 +4497,7 @@ impl<'a> Runtime<'a> {
+@@ -4411,6 +4971,7 @@ impl<'a> Runtime<'a> {
                  }
                  // Igual que `Assets::image` con las claves de `textures.ini`: los píxeles de la clave quedan transparentes.
                  if flags & 7 == 7 {
@@ -382,7 +1164,7 @@ index 7d135e2..b98d8d4 100644
                      let [_, r, g, b] = (0xFF00_0000 | key).to_be_bytes();
                      // Una imagen soltada que ya tenía otra clave aplicada: se rehace antes, para que queden las dos como si
                      // nunca se hubiera soltado.
-@@ -4445,6 +4532,11 @@ impl<'a> Runtime<'a> {
+@@ -4445,6 +5006,11 @@ impl<'a> Runtime<'a> {
                  let new = self.load_texture_file(&name);
                  self.assets.materialize(new);
                  if let Some(img) = self.assets.images.remove(&new) {
@@ -533,10 +1315,45 @@ index c2c12dd..2116ee1 100644
                      if input.down[usize::from(vk)] {
                          input.set_key(vk, false);
 diff --git a/reimpl/p3-web/src/lib.rs b/reimpl/p3-web/src/lib.rs
-index e216beb..72af42d 100644
+index e216beb..ea5ae2b 100644
 --- a/reimpl/p3-web/src/lib.rs
 +++ b/reimpl/p3-web/src/lib.rs
-@@ -265,7 +265,11 @@ pub fn wrap_audio_pump(rt: &mut Runtime<'_>, pump: AudioPump) {
+@@ -31,6 +31,7 @@ pub trait WebHost {
+     fn wait_frame(&mut self);
+     /// `performance.now()` en milisegundos.
+     fn now_ms(&mut self) -> u32;
++    fn local_time(&self) -> Option<[u16; 8]> { None }
+     /// Mensaje para la consola de la página.
+     fn log(&self, _msg: &str) {}
+     /// Frecuencia del `AudioContext` de la página (0 = sin sonido).
+@@ -41,6 +42,7 @@ pub trait WebHost {
+     fn audio_attach(&self, _ring_ptr: usize, _bytes: usize) {}
+     /// Sincroniza el anillo de WASM con el compartido: trae la posición de lectura del worklet y envía lo mezclado.
+     fn audio_sync(&self, _ring_ptr: usize) {}
++    fn audio_loading(&self, _loading: bool) {}
+ }
+ 
+ /// Latencia del colchón de audio (ms): más es más robusto ante fotogramas lentos, menos es más reactivo.
+@@ -239,11 +241,15 @@ pub fn attach_audio<H: WebHost + Clone + Send + Sync + 'static>(rt: &mut Runtime
+         h.audio_sync(ptr);
+     })));
+     let h = host.clone();
+-    Some(Rc::new(move || {
++    let playback = web.clone();
++    let pump: AudioPump = Rc::new(move || {
+         h.audio_sync(ptr);
+-        web.pump();
++        playback.pump();
+         h.audio_sync(ptr);
+-    }))
++    });
++    let audio_host = host.clone();
++    rt.on_loading_audio = Some(Box::new(move |loading| audio_host.audio_loading(loading)));
++    Some(pump)
+ }
+ 
+ /// Antepone el bombeo de audio a `on_present` y `on_pump` (antes de que el Worker espere al siguiente fotograma).
+@@ -265,7 +271,11 @@ pub fn wrap_audio_pump(rt: &mut Runtime<'_>, pump: AudioPump) {
  
  /// Gancho de presentación (`sgl_SwapBuffer`) y de carga (`on_pump`), como `p3_client::original::attach`.
  pub fn attach<H: WebHost + 'static>(rt: &mut Runtime<'_>, host: H) -> Result<(), String> {
@@ -548,3 +1365,576 @@ index e216beb..72af42d 100644
      let (w, h) = (rt.surface.width as i32, rt.surface.height as i32);
      let mut screen: SglScreen<screen::NativeScreen> = screen::init_screen(w, h, true)?;
      let mut sgl_host = screen::NativeHost::default();
+@@ -274,6 +284,8 @@ pub fn attach<H: WebHost + 'static>(rt: &mut Runtime<'_>, host: H) -> Result<(),
+     // Tamaño del último fotograma presentado: la posición del ratón llega normalizada y se convierte con él, también durante las
+     // cargas largas (`on_pump`), donde ya puede ser el de la resolución moderna.
+     let size = Rc::new(Cell::new((w as usize, h as usize)));
++    let clock = host.clone();
++    rt.local_time = Some(Box::new(move || clock.borrow().local_time()));
+     let pump = host.clone();
+     let pump_size = size.clone();
+     let mut last_pump = 0u32;
+diff --git a/reimpl/p3-mvp/src/ui_rt/video_options.rs b/reimpl/p3-mvp/src/ui_rt/video_options.rs
+index 3efa153..8c68699 100644
+--- a/reimpl/p3-mvp/src/ui_rt/video_options.rs
++++ b/reimpl/p3-mvp/src/ui_rt/video_options.rs
+@@ -250,7 +250,13 @@ impl super::Runtime<'_> {
+                     Some(&data) => data,
+                     None => {
+                         let holder = self.heap_take(4);
+-                        self.cstring_set(m, holder, choice.text().as_bytes());
++                        let text = choice.text();
++                        let label = if choice == Choice::Auto && self.language.active_code() == "rus" {
++                            &b"\xC0\xE2\xF2\xEE"[..] // Авто
++                        } else {
++                            text.as_bytes()
++                        };
++                        self.cstring_set(m, holder, label);
+                         let data = m.r32(holder);
+                         self.video_options.labels.insert(choice, data);
+                         data
+diff --git a/reimpl/p3-mvp/src/ui_rt/lines.rs b/reimpl/p3-mvp/src/ui_rt/lines.rs
+index 7876bfd..8cce837 100644
+--- a/reimpl/p3-mvp/src/ui_rt/lines.rs
++++ b/reimpl/p3-mvp/src/ui_rt/lines.rs
+@@ -9,34 +9,11 @@ impl Surface {
+         }
+         let round = |v: f32| v.round_ties_even() as i32;
+         let (w, h) = (self.width as i32, self.height as i32);
+-        let (left, right) = (round(x1).min(round(x2)).max(0), round(x1).max(round(x2)).min(w - 1));
+-        let (top, bottom) = (round(y1).min(round(y2)).max(0), round(y1).max(round(y2)).min(h - 1));
+-        if left > right || top > bottom { return; }
+         let bounds = clip.map_or([0, 0, w, h], |[l,t,r,b]| [l.max(0),t.max(0),r.min(w),b.min(h)]);
+         if bounds[0] >= bounds[2] || bounds[1] >= bounds[3] { return; }
+-        let (rw, rh) = ((right-left+1) as usize, (bottom-top+1) as usize);
+-        let mut region = Vec::with_capacity(rw * rh);
+-        for y in top..=bottom {
+-            for x in left..=right {
+-                let at = (y as usize * self.width + x as usize) * 4;
+-                let p = &self.rgba[at..at+4];
+-                region.push(u32::from_le_bytes([p[2],p[1],p[0],p[3]]));
+-            }
+-        }
+-        // Translate both the original endpoints and the clip, retaining the
+-        // rasterizer's phase when the line starts outside the visible region.
+-        p3_render::sgl::draw_line_int(
+-            &mut p3_render::sgl::Surface { pixels: &mut region, pitch: rw },
+-            [round(x1)-left,round(y1)-top,round(x2)-left,round(y2)-top],
+-            self.mode, self.color,
+-            Some([bounds[0]-left,bounds[1]-top,bounds[2]-left,bounds[3]-top]),
++        p3_render::sgl::draw_line_rgba(
++            &mut self.rgba, self.width, [round(x1), round(y1), round(x2), round(y2)],
++            self.mode, self.color, bounds,
+         );
+-        for y in 0..rh {
+-            for x in 0..rw {
+-                let at = (((top as usize+y)*self.width)+left as usize+x)*4;
+-                let [b,g,r,a] = region[y*rw+x].to_le_bytes();
+-                self.rgba[at..at+4].copy_from_slice(&[r,g,b,a]);
+-            }
+-        }
+     }
+ }
+diff --git a/reimpl/p3-render/src/sgl.rs b/reimpl/p3-render/src/sgl.rs
+index 06b8c41..2b2ce5c 100644
+--- a/reimpl/p3-render/src/sgl.rs
++++ b/reimpl/p3-render/src/sgl.rs
+@@ -614,7 +614,27 @@ pub fn blend_line(mode: u8, color: u32, d: u32) -> u32 {
+ /// `clip` el rectángulo activo (`None` = byte `0x0508D084` a cero: el original no recorta). Devuelve `false` si el
+ /// original habría fallado al dividir.
+ pub fn draw_line_int(dst: &mut Surface, p: [i32; 4], mode: u8, color: u32, clip: Option<[i32; 4]>) -> bool {
+-    let pitch = (dst.pitch * 4) as i32;
++    visit_line_pixels(dst.pitch, p, clip, |at| {
++        if let Some(pixel) = dst.pixels.get_mut(at) {
++            *pixel = blend_line(mode, color, *pixel);
++        }
++    })
++}
++
++/// Draw into the browser's RGBA framebuffer without copying the line's bounding rectangle.
++pub fn draw_line_rgba(dst: &mut [u8], width: usize, p: [i32; 4], mode: u8, color: u32, clip: [i32; 4]) -> bool {
++    let pixels = dst.as_chunks_mut::<4>().0;
++    let [b, g, r, a] = color.to_le_bytes();
++    let rgba = u32::from_le_bytes([r, g, b, a]);
++    visit_line_pixels(width, p, Some(clip), |at| {
++        if let Some(pixel) = pixels.get_mut(at) {
++            *pixel = blend_line(mode, rgba, u32::from_le_bytes(*pixel)).to_le_bytes();
++        }
++    })
++}
++
++fn visit_line_pixels(width: usize, p: [i32; 4], clip: Option<[i32; 4]>, mut put: impl FnMut(usize)) -> bool {
++    let pitch = (width * 4) as i32;
+     let Some(setup) = line_setup(p, clip, pitch) else {
+         return false;
+     };
+@@ -627,8 +647,8 @@ pub fn draw_line_int(dst: &mut Surface, p: [i32; 4], mode: u8, color: u32, clip:
+     let mut at = i64::from(s.x) * 4 + i64::from(s.y) * i64::from(pitch);
+     let mut acc = s.acc;
+     for _ in 0..s.count {
+-        if let Some(px) = usize::try_from(at / 4).ok().filter(|_| at % 4 == 0).and_then(|i| dst.pixels.get_mut(i)) {
+-            *px = blend_line(mode, color, *px);
++        if let Ok(i) = usize::try_from(at / 4) {
++            put(i);
+         }
+         let (n, c) = acc.overflowing_add(s.step);
+         acc = n;
+diff --git a/reimpl/p3-mvp/src/ui_rt/grp_lib_native.rs b/reimpl/p3-mvp/src/ui_rt/grp_lib_native.rs
+index 4138443..8d4f3b1 100644
+--- a/reimpl/p3-mvp/src/ui_rt/grp_lib_native.rs
++++ b/reimpl/p3-mvp/src/ui_rt/grp_lib_native.rs
+@@ -136,11 +136,26 @@ fn delete_file(m: &mut dyn Mem, _: &mut dyn OpsHost, r: Regs) -> Regs {
+ }
+ 
+ /// Textos del recurso `RT_STRING` del EXE (identificador → UTF-16), cargados por `Runtime::new` con [`register_exe`].
+-static STRINGS: Mutex<Option<HashMap<u32, Vec<u16>>>> = Mutex::new(None);
++struct ResourceStrings {
++    original: HashMap<u32, Vec<u16>>,
++    translated: HashMap<u32, Vec<u8>>,
++}
++
++static STRINGS: Mutex<Option<ResourceStrings>> = Mutex::new(None);
+ 
+ /// Lee los textos `RT_STRING` del PE (los de los tooltips `20000..`, el menú de opciones, los mensajes de MFC...).
+ pub fn register_exe(exe: &[u8]) {
+-    *STRINGS.lock().unwrap() = Some(parse_strings(exe).unwrap_or_default());
++    *STRINGS.lock().unwrap() = Some(ResourceStrings {
++        original: parse_strings(exe).unwrap_or_default(),
++        translated: HashMap::new(),
++    });
++}
++
++pub(super) fn set_resource_translations(mut translations: HashMap<u32, Vec<u8>>) {
++    if let Some(strings) = STRINGS.lock().unwrap().as_mut() {
++        translations.retain(|id, _| strings.original.contains_key(id));
++        strings.translated = translations;
++    }
+ }
+ 
+ fn parse_strings(exe: &[u8]) -> Option<HashMap<u32, Vec<u16>>> {
+@@ -208,7 +223,10 @@ fn to_ansi(c: u16) -> u8 {
+ 
+ /// Texto del recurso `id` como bytes ANSI (sin terminador), `None` si no existe.
+ pub fn resource_string(id: u32) -> Option<Vec<u8>> {
+-    STRINGS.lock().unwrap().as_ref()?.get(&id).map(|s| s.iter().map(|&c| to_ansi(c)).collect())
++    let registry = STRINGS.lock().unwrap();
++    let strings = registry.as_ref()?;
++    strings.translated.get(&id).cloned()
++        .or_else(|| strings.original.get(&id).map(|s| s.iter().map(|&c| to_ansi(c)).collect()))
+ }
+ 
+ /// `AfxLoadString`-ayuda (`0x654CDC`, `ret 0xC`; id, búfer, tamaño): copia el texto del recurso con terminador y devuelve cuántos
+diff --git a/reimpl/p3-mvp/src/ui_rt/language.rs b/reimpl/p3-mvp/src/ui_rt/language.rs
+index 4bd5fd1..1d4bec9 100644
+--- a/reimpl/p3-mvp/src/ui_rt/language.rs
++++ b/reimpl/p3-mvp/src/ui_rt/language.rs
+@@ -62,6 +62,10 @@ pub struct LanguageOptions {
+ }
+ 
+ impl LanguageOptions {
++    pub(super) fn active_code(&self) -> &str {
++        self.options.get(self.active).map_or("", |option| option.0.as_str())
++    }
++
+     /// Ranuras de punteros que reescribe el idioma (para pruebas y diagnóstico).
+     pub fn slots(&self) -> &[u32] {
+         &self.slots
+@@ -158,20 +162,35 @@ impl super::Runtime<'_> {
+                 s.blit(&mut self.assets, sheet, (0, sy, x, ROW_Y, ARROW.0, ARROW.1));
+             }
+         }
+-        let spanish = self.language.options.get(self.language.active).is_some_and(|o| o.0 == "spa");
++        let active = self.language.active_code();
++        // The Russian browser font atlas uses Windows-1251.
++        let label: &[u8] = match active {
++            "spa" => b"Idioma",
++            "rus" => b"\xDF\xE7\xFB\xEA", // Язык
++            _ => b"Language",
++        };
+         s.font = label_font;
+         s.text_mode = 2;
+-        s.text(&mut self.assets, LABEL_X, ROW_Y + 2, if spanish { b"Idioma" } else { b"Language" });
++        s.text(&mut self.assets, LABEL_X, ROW_Y + 2, label);
+         s.font = value_font;
+         s.text_mode = 3;
+         let code = self.language.options.get(self.language.pending).map_or("", |o| o.0.as_str()).to_owned();
+         let fallback = self.language.options.get(self.language.pending).map_or("?", |o| o.1.as_str()).to_owned();
+         let font = self.assets.fonts.get(&value_font);
+-        let mut value = native_name(&code).map_or_else(|| fallback.into_bytes(), |n| fit_charset(n, font));
++        let native = if code == "rus" && active == "rus" {
++            Some(&b"\xD0\xF3\xF1\xF1\xEA\xE8\xE9"[..]) // Русский
++        } else {
++            native_name(&code)
++        };
++        let mut value = native.map_or_else(|| fallback.into_bytes(), |n| fit_charset(n, font));
+         if self.language.pending != self.language.active {
+             // Se aplica al reiniciar: el aviso va junto al valor si cabe entre las flechas.
+             let mut hint = value.clone();
+-            hint.extend_from_slice(if spanish { b" (al reiniciar)" } else { b" (on restart)" });
++            hint.extend_from_slice(match active {
++                "spa" => b" (al reiniciar)",
++                "rus" => b" (\xEF\xEE\xF1\xEB\xE5 \xEF\xE5\xF0\xE5\xE7\xE0\xEF\xF3\xF1\xEA\xE0)", // после перезапуска
++                _ => b" (on restart)",
++            });
+             if font.is_some_and(|f| f.text_width(&hint) <= RIGHT_X - LEFT_X - ARROW.0 - 6) {
+                 value = hint;
+             }
+@@ -256,11 +275,12 @@ fn unhex(s: &str) -> Option<Vec<u8>> {
+ }
+ 
+ impl super::Runtime<'_> {
+-    /// Carga un paquete de idioma (`H sha1 código`, `S dirección texto-hex`, `P dirección bytes-hex`): las `P` se copian en la memoria
++    /// Carga un paquete de idioma (`H sha1 código`, `S dirección texto-hex`, `R recurso texto-hex`, `P dirección bytes-hex`): las `P` se copian en la memoria
+     /// del EXE (tablas de maquetación) y las `S` solo si en esa dirección hay de verdad el comienzo de una cadena. Devuelve
+     /// (cadenas aceptadas, cadenas descartadas, tablas).
+     pub fn load_language_pack(&mut self, mem: &mut super::PageMem, text: &str) -> (usize, usize, usize) {
+         let mut strings = HashMap::new();
++        let mut resources = HashMap::new();
+         let (mut skipped, mut tables) = (0, 0);
+         for line in text.lines() {
+             let mut it = line.split_whitespace();
+@@ -273,6 +293,7 @@ impl super::Runtime<'_> {
+                     strings.insert(addr, bytes);
+                 }
+                 "S" => skipped += 1,
++                "R" => { resources.insert(addr, bytes); }
+                 "X" => self.language.extra_charset = bytes,
+                 "P" => {
+                     mem.write(addr, &bytes);
+@@ -281,6 +302,7 @@ impl super::Runtime<'_> {
+                 _ => {}
+             }
+         }
++        super::grp_lib_native::set_resource_translations(resources);
+         // Traducciones a memoria y reescritura de las tablas de punteros (también las que el juego reescribe luego: ver `language_tick`).
+         let mut at = TEXT_BASE;
+         let mut keys: Vec<_> = strings.keys().copied().collect();
+diff --git a/reimpl/p3-mvp/src/ui_rt/miles.rs b/reimpl/p3-mvp/src/ui_rt/miles.rs
+index 4e1aac0..970acee 100644
+--- a/reimpl/p3-mvp/src/ui_rt/miles.rs
++++ b/reimpl/p3-mvp/src/ui_rt/miles.rs
+@@ -50,6 +50,16 @@ pub struct MilesState {
+ }
+ 
+ impl MilesState {
++    fn close_stream(&mut self, mixer: &Mixer, stream: u32) {
++        if let Some(voice) = self.voices.remove(&stream) {
++            mixer.release(voice);
++            self.lowpass.remove(&voice);
++        }
++        if let Some(sample) = self.stream_sample.remove(&stream) {
++            self.voices.remove(&sample);
++        }
++    }
++
+     /// Estado vacío; `P3_AIL_TRACE` activa la traza de llamadas.
+     pub fn from_env() -> Self {
+         Self {
+@@ -85,6 +95,18 @@ fn ail_name(func: &str) -> Option<&str> {
+ }
+ 
+ impl Runtime<'_> {
++    pub(super) fn stop_loading_music(&mut self, m: &mut dyn Mem, manager: u32) {
++        if manager == 0 || m.r32(manager + 0x68) == 0 { return; }
++        let stream = m.r32(manager + 8);
++        if let Some(mixer) = self.miles.mixer.clone() {
++            if stream != 0 {
++                self.miles.close_stream(&mixer, stream);
++                m.w32(manager + 8, 0);
++            }
++            m.w32(manager + 0x120, 0);
++        }
++    }
++
+     /// Bloque a cero del montón emulado.
+     fn miles_block(&mut self, m: &mut dyn Mem, size: u32) -> u32 {
+         let at = self.heap_take(size);
+@@ -340,14 +362,7 @@ impl Runtime<'_> {
+                 }
+             }
+             "close_stream" => {
+-                let st = arg(m, 0);
+-                if let Some(v) = self.miles.voices.remove(&st) {
+-                    mixer.release(v);
+-                    self.miles.lowpass.remove(&v);
+-                }
+-                if let Some(smp) = self.miles.stream_sample.remove(&st) {
+-                    self.miles.voices.remove(&smp);
+-                }
++                self.miles.close_stream(&mixer, arg(m, 0));
+                 0
+             }
+             "pause_stream" => {
+diff --git a/reimpl/p3-audio/src/live.rs b/reimpl/p3-audio/src/live.rs
+index c2fb41c..c8f4d75 100644
+--- a/reimpl/p3-audio/src/live.rs
++++ b/reimpl/p3-audio/src/live.rs
+@@ -494,7 +494,11 @@ impl Mixer {
+     pub fn set_ms_position(&self, h: u32, ms: u32) {
+         self.voice(h, |v| {
+             v.seek_ms = Some(ms);
+-            v.apply_seek();
++            // Keep a seek on a newly opened stream pending until start(), even
++            // if its decoded track was already cached.
++            if v.state != SMP_DONE {
++                v.apply_seek();
++            }
+         });
+     }
+     /// Paso bajo (filtro «LowPass Filter» de Miles) con frecuencia de corte en Hz; `None` lo quita.
+@@ -745,6 +749,18 @@ mod tests {
+         assert_eq!(m.status(h2), SMP_PLAYING);
+     }
+ 
++    #[test]
++    fn cached_stream_starts_at_requested_position() {
++        let mixer = Mixer::new(22050);
++        let clip: Arc<[u8]> = Arc::from(wav(22050, &[2000; 22050]));
++        let first = mixer.open_stream("musik/a.wav", clip.clone());
++        assert!(mixer.wait_decoded(first));
++        let second = mixer.open_stream("musik/a.wav", clip);
++        mixer.set_ms_position(second, 500);
++        mixer.start(second);
++        assert_eq!(mixer.ms_position(second), (1000, 500));
++    }
++
+     #[test]
+     fn stream_decodes_in_background_and_loops_forever() {
+         let m = Mixer::new(22050);
+diff --git a/reimpl/p3-core/src/lifted/real1.rs b/reimpl/p3-core/src/lifted/real1.rs
+index 16cc50f..75f34a5 100644
+--- a/reimpl/p3-core/src/lifted/real1.rs
++++ b/reimpl/p3-core/src/lifted/real1.rs
+@@ -347,6 +347,8 @@ pub fn game_screen_host_draw(m: &mut dyn Mem, host: &mut dyn OpsHost, regs: [u32
+             pc = 0x4013c1; continue;
+             }
+             0x4013c1 => {
++            let target = m.r32(c.r[4].wrapping_add(0x6c));
++            if host.draw_event_overview(target) { pc = 0x401416; continue; }
+             c.set(1,32,c.r[4].wrapping_add(0x20));
+             c.push(m, 0x4013ca);
+             { let args = []; c.r[0] = host.call(m, 0x46c320, c.r[1], &args); }
+@@ -600,7 +602,7 @@ pub fn game_screen_host_draw(m: &mut dyn Mem, host: &mut dyn OpsHost, regs: [u32
+             c.fld(c.ld(m,c.r[4].wrapping_add(0x34),8));
+             { let v = c.ld(m,c.r[6].wrapping_add(0x270),8); c.fop('*',v); }
+             c.push(m, 0x4015e9);
+-            { let args = []; c.r[0] = host.call(m, 0x639c28, c.r[1], &args); }
++            c.crt_call(m, 0x639c28);
+             c.r[4] = c.r[4].wrapping_add(4);
+             c.fild32(m,c.r[7].wrapping_add(0x6ddb90));
+             c.push(m,c.get(0,32));
+@@ -608,7 +610,7 @@ pub fn game_screen_host_draw(m: &mut dyn Mem, host: &mut dyn OpsHost, regs: [u32
+             c.fld(c.ld(m,c.r[4].wrapping_add(0x38),8));
+             { let v = c.ld(m,c.r[6].wrapping_add(0x268),8); c.fop('*',v); }
+             c.push(m, 0x401603);
+-            { let args = []; c.r[0] = host.call(m, 0x639c28, c.r[1], &args); }
++            c.crt_call(m, 0x639c28);
+             c.r[4] = c.r[4].wrapping_add(4);
+             c.set(1,32,rm(m,c.r[4].wrapping_add(0x4c),32));
+             c.push(m,c.get(0,32));
+diff --git a/reimpl/p3-web/src/web.rs b/reimpl/p3-web/src/web.rs
+index d158e8a..af82798 100644
+--- a/reimpl/p3-web/src/web.rs
++++ b/reimpl/p3-web/src/web.rs
+@@ -16,6 +16,7 @@ extern "C" {
+     /// `Atomics.wait` hasta el siguiente fotograma de la página (o 40 ms).
+     fn p3_frame_wait();
+     fn p3_now_ms() -> f64;
++    fn p3_local_time(out: *mut u16);
+     /// Mensaje de texto (UTF-8) para la consola de la página; `level` 0 info, 1 error.
+     fn p3_log(level: u32, ptr: *const u8, len: u32);
+     /// Avisa de que el juego terminó (`code`) o falló.
+@@ -24,6 +25,7 @@ extern "C" {
+     fn p3_audio_attach(ptr: *const u8, bytes: u32);
+     /// Sincroniza ambos anillos (lectura del worklet -> WASM, lo mezclado -> SharedArrayBuffer).
+     fn p3_audio_sync(ptr: *const u8);
++    fn p3_audio_loading(loading: u32);
+ }
+ 
+ fn log(level: u32, s: &str) {
+@@ -50,6 +52,11 @@ impl WebHost for BrowserHost {
+     fn now_ms(&mut self) -> u32 {
+         unsafe { p3_now_ms() as u64 as u32 }
+     }
++    fn local_time(&self) -> Option<[u16; 8]> {
++        let mut time = [0; 8];
++        unsafe { p3_local_time(time.as_mut_ptr()); }
++        Some(time)
++    }
+     fn log(&self, msg: &str) {
+         log(0, msg)
+     }
+@@ -62,6 +69,9 @@ impl WebHost for BrowserHost {
+     fn audio_sync(&self, ring_ptr: usize) {
+         unsafe { p3_audio_sync(ring_ptr as *const u8) }
+     }
++    fn audio_loading(&self, loading: bool) {
++        unsafe { p3_audio_loading(loading.into()) }
++    }
+ }
+ 
+ /// Reserva `len` bytes en la memoria de WASM para que el Worker escriba en ellos un texto (rutas) o un archivo pequeño.
+diff --git a/reimpl/p3-web/www/worker.js b/reimpl/p3-web/www/worker.js
+index 16e814b..3a5306d 100644
+--- a/reimpl/p3-web/www/worker.js
++++ b/reimpl/p3-web/www/worker.js
+@@ -100,6 +100,7 @@ async function openGameFiles() {
+ }
+ 
+ let audioSab = null; // anillo de audio compartido con el worklet (mismo formato que p3-audio::ring)
++const MUTE_OUTPUT = 2, FLUSH_AND_RESUME = 4;
+ const A = { MAGIC: 0, CAP: 1, WRITE: 2, READ: 3, RATE: 4, UNDERRUNS: 5, FLAGS: 6, HEADER: 8 };
+ // Sincroniza el anillo de audio de la memoria de WASM (no compartida) con el SharedArrayBuffer que vacía el AudioWorklet:
+ // trae la posición de lectura/vaciados del worklet y copia al SAB los fotogramas nuevos. Barato: unos miles de muestras.
+@@ -134,6 +135,13 @@ const imports = {
+     p3_input_pop(ptr) { return pop(ring, new Uint32Array(memory.buffer, ptr, 4)); },
+     p3_frame_wait() { seenFrame = waitFrame(ring, seenFrame); },
+     p3_now_ms() { return performance.now(); },
++    p3_local_time(ptr) {
++      const now = new Date();
++      new Uint16Array(memory.buffer, ptr, 8).set([
++        now.getFullYear(), now.getMonth() + 1, now.getDay(), now.getDate(),
++        now.getHours(), now.getMinutes(), now.getSeconds(), now.getMilliseconds(),
++      ]);
++    },
+     p3_log(level, ptr, len) {
+       const t = decoder.decode(new Uint8Array(memory.buffer, ptr, len));
+       say('log', { level, text: t });
+@@ -145,6 +153,16 @@ const imports = {
+       say('audio', { buffer: audioSab });
+     },
+     p3_audio_sync(ptr) { audioSync(ptr); },
++    p3_audio_loading(loading) {
++      if (!audioSab) return;
++      const head = new Int32Array(audioSab, 0, A.HEADER);
++      if (loading) {
++        Atomics.or(head, A.FLAGS, MUTE_OUTPUT);
++        Atomics.and(head, A.FLAGS, ~FLUSH_AND_RESUME);
++      } else {
++        Atomics.or(head, A.FLAGS, FLUSH_AND_RESUME);
++      }
++    },
+     // Lectura posicional de un archivo abierto (el CPR entra por tramos, nunca entero).
+     p3_fs_read(id, offset, ptr, len) {
+       try { return handles[id].read(new Uint8Array(memory.buffer, ptr, len), { at: offset }); } catch (e) { say('log', { level: 1, text: `lectura OPFS ${id}@${offset}: ${e}` }); return -1; }
+diff --git a/reimpl/p3-core/src/lifted/real9.rs b/reimpl/p3-core/src/lifted/real9.rs
+index 5921993..8f0fcb0 100644
+--- a/reimpl/p3-core/src/lifted/real9.rs
++++ b/reimpl/p3-core/src/lifted/real9.rs
+@@ -430,7 +430,7 @@ pub fn game_screen_host_update(m: &mut dyn Mem, host: &mut dyn OpsHost, regs: [u
+             { let v = c.ld(m,c.r[6].wrapping_add(0x268),8); c.fop('*',v); }
+             { let v = c.ld(m,0x66a7d0u32,8); c.fop('+',v); }
+             c.push(m, 0x401f1f);
+-            { let args = []; c.r[0] = host.call(m, 0x639c28, c.r[1], &args); }
++            c.crt_call(m, 0x639c28);
+             c.r[4] = c.r[4].wrapping_add(4);
+             c.set(1,32,rm(m,c.r[6].wrapping_add(0x260),32));
+             c.set(2,32,rm(m,c.r[6].wrapping_add(0x254),32));
+@@ -443,7 +443,7 @@ pub fn game_screen_host_update(m: &mut dyn Mem, host: &mut dyn OpsHost, regs: [u
+             { let v = c.ld(m,c.r[6].wrapping_add(0x270),8); c.fop('*',v); }
+             { let v = c.ld(m,0x66a7d0u32,8); c.fop('+',v); }
+             c.push(m, 0x401f54);
+-            { let args = []; c.r[0] = host.call(m, 0x639c28, c.r[1], &args); }
++            c.crt_call(m, 0x639c28);
+             c.r[4] = c.r[4].wrapping_add(4);
+             pc = 0x401f54; continue;
+             }
+diff --git a/reimpl/p3-audio/web/p3-audio-worklet.js b/reimpl/p3-audio/web/p3-audio-worklet.js
+index b5b333a..fd7307d 100644
+--- a/reimpl/p3-audio/web/p3-audio-worklet.js
++++ b/reimpl/p3-audio/web/p3-audio-worklet.js
+@@ -2,6 +2,7 @@
+ // `ctx.audioWorklet.addModule('p3-audio-worklet.js')`. Las funciones del anillo van incluidas (un worklet no puede
+ // importar módulos en todos los navegadores); su copia comentada para pruebas está en p3-audio-ring.js.
+ const HEADER_WORDS = 8, W_CAPACITY = 1, W_WRITE = 2, W_READ = 3, W_UNDERRUNS = 5, W_FLAGS = 6;
++const MUTE_OUTPUT = 2, FLUSH_AND_RESUME = 4;
+ const MAGIC_V = (0x50334152 ^ 1) >>> 0;
+ 
+ class P3AudioProcessor extends AudioWorkletProcessor {
+@@ -22,8 +23,20 @@ class P3AudioProcessor extends AudioWorkletProcessor {
+     const left = out[0], right = out.length > 1 ? out[1] : null;
+     const frames = left.length;
+     const w = Atomics.load(this.head, W_WRITE) >>> 0;
++    const flags = Atomics.load(this.head, W_FLAGS);
++    if (flags & FLUSH_AND_RESUME) {
++      Atomics.store(this.head, W_READ, w | 0);
++      Atomics.compareExchange(this.head, W_FLAGS, flags, flags & ~(MUTE_OUTPUT | FLUSH_AND_RESUME));
++      for (const channel of out) channel.fill(0);
++      return true;
++    }
+     const r = Atomics.load(this.head, W_READ) >>> 0;
+     const n = Math.min(frames, Math.min(((w - r) >>> 0), this.capacity));
++    if (flags & MUTE_OUTPUT) {
++      Atomics.store(this.head, W_READ, (r + n) | 0);
++      for (const channel of out) channel.fill(0);
++      return true;
++    }
+     const d = this.data, mask = this.mask;
+     for (let i = 0; i < n; i++) {
+       const at = (((r + i) >>> 0) & mask) * 2;
+diff --git a/reimpl/p3-mvp/src/ui_rt/blit.rs b/reimpl/p3-mvp/src/ui_rt/blit.rs
+index 35cf15c..b571a0c 100644
+--- a/reimpl/p3-mvp/src/ui_rt/blit.rs
++++ b/reimpl/p3-mvp/src/ui_rt/blit.rs
+@@ -75,6 +75,33 @@ fn wasm_row(dst: &mut [u8], src: &[u8], routine: u8, color: u32, key: u32, keyed
+     scalar_row(&mut dst[offset..], &src[offset..], routine, color, key, keyed);
+ }
+ 
++/// The scaled SGL alpha modes blend the alpha channel too.
++#[cfg(target_endian = "little")]
++pub(super) fn scaled_alpha_row(dst: &mut [u32], src: &[u32], color: u32) {
++    debug_assert_eq!(dst.len(), src.len());
++    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
++    let (dst, src) = {
++        use std::arch::wasm32::*;
++        let [r, g, b, a] = color.to_le_bytes().map(i16::from);
++        let c = i16x8(r, g, b, a, r, g, b, a);
++        let len = dst.len() / 4 * 4;
++        for (d, s) in dst[..len].chunks_exact_mut(4).zip(src[..len].chunks_exact(4)) {
++            // SAFETY: both slices have four u32 pixels; loads are unaligned.
++            unsafe {
++                let sp = v128_load(s.as_ptr().cast());
++                let dp = v128_load(d.as_ptr().cast());
++                let lo = wasm_blend16(u16x8_extend_low_u8x16(sp), u16x8_extend_low_u8x16(dp), c, 2);
++                let hi = wasm_blend16(u16x8_extend_high_u8x16(sp), u16x8_extend_high_u8x16(dp), c, 2);
++                v128_store(d.as_mut_ptr().cast(), u8x16_narrow_i16x8(lo, hi));
++            }
++        }
++        (&mut dst[len..], &src[len..])
++    };
++    for (d, &s) in dst.iter_mut().zip(src) {
++        *d = p3_render::sgl::blend_scaled(2, s, *d, color, 0).unwrap();
++    }
++}
++
+ /// Comprueba que la ruta vectorial de esta plataforma da lo mismo que la escalar (modos, claves, desbordes con signo y colas
+ /// sin alinear). Es el cuerpo de la prueba unitaria, expuesto para ejecutarlo también dentro del `.wasm` (allí no hay `cargo test`).
+ /// Devuelve el número de casos comprobados o el primero que difiere.
+@@ -101,6 +128,19 @@ pub fn self_check() -> Result<u32, String> {
+             }
+         }
+     }
++    #[cfg(target_endian = "little")]
++    for width in 0..=35 {
++        for color in [0x00ff_ab13, 0x9b59_5671, 0xfdff_ffff] {
++            let src: Vec<u32> = (0..width as u32).map(|i| i.wrapping_mul(0x9de17c8)).collect();
++            let mut actual: Vec<u32> = (0..width as u32).map(|i| i.wrapping_mul(0x737d253b)).collect();
++            let expected: Vec<_> = actual.iter().zip(&src).map(|(&d, &s)| {
++                p3_render::sgl::blend_scaled(2, s, d, color, 0).unwrap()
++            }).collect();
++            scaled_alpha_row(&mut actual, &src, color);
++            if actual != expected { return Err(format!("scaled alpha blend: {width} {color:08x}")); }
++            cases += 1;
++        }
++    }
+     Ok(cases)
+ }
+ 
+@@ -176,6 +216,6 @@ mod tests {
+ 
+     #[test]
+     fn vector_rows_match_sgl_for_modes_keys_signed_overflow_and_unaligned_tails() {
+-        assert_eq!(self_check(), Ok(36 * 11 * 5 * 2 * 2));
++        assert_eq!(self_check(), Ok(36 * 11 * 5 * 2 * 2 + if cfg!(target_endian = "little") { 36 * 3 } else { 0 }));
+     }
+ }

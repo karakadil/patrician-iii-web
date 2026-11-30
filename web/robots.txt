@@ -1,0 +1,6 @@
+User-agent: *
+Disallow: /engines/
+Disallow: /downloads/
+Disallow: /p3_web.wasm
+
+Sitemap: https://pat3.online/sitemap.xml

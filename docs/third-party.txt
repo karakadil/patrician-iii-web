@@ -1,8 +1,9 @@
 Patrician III Web
 Original Rust reimplementation and browser runtime scripts by dockiay.
 https://github.com/dockiay/patrician3-reimpl/tree/21aecded407754423316ea0a4b94d34d9ed0e20c
-Patrician III Web is an unofficial browser distribution based on that project. This repository adds
-the web launcher, Russian UI localization, resource and save import, and rendering and input fixes.
+Patrician III Web is an unofficial browser distribution based on that project.
+Web edition by karakadil, including the launcher, Russian UI localization, resource and save import,
+and rendering and input fixes.
 Compression format reference: P3Modding/p3-lib (Apache-2.0).
 https://github.com/P3Modding/p3-lib/tree/master/p3-rou
 Original game resources from Ascaron are supplied by the player.

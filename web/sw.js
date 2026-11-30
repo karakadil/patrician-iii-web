@@ -1,6 +1,7 @@
 const cacheName = 'p3:' + self.registration.scope + ':__BUILD_ID__';
 const files = __PRECACHE__;
 const intros = __INTROS__;
+const cover = 'cover-1280.webp';
 const base = self.registration.scope;
 self.addEventListener('install',event=>{
   event.waitUntil((async()=>{
@@ -22,14 +23,26 @@ self.addEventListener('fetch',event=>{
   const url = new URL(event.request.url);
   if (!url.href.startsWith(base)) return;
   const relative = url.pathname.slice(new URL(base).pathname.length) || 'index.html';
-  if (intros.includes(relative)) {
+  if (event.request.mode === 'navigate' && relative === 'index.html' &&
+      /^(en|eng)$/i.test(url.searchParams.get('lang') ?? '')) {
+    event.respondWith(Response.redirect(new URL('eng',base),301));
+    return;
+  }
+  const largeCover = relative === 'cover.png' || relative === 'cover.webp';
+  if (intros.includes(relative) || largeCover) {
     event.respondWith((async()=>{
       const cache = await caches.open(cacheName);
       const saved = await cache.match(event.request);
       if (saved) return saved;
-      const response = await fetch(event.request);
-      if (response.status === 200) await cache.put(event.request,response.clone()).catch(()=>{});
-      return response;
+      try {
+        const response = await fetch(event.request);
+        if (response.status === 200) await cache.put(event.request,response.clone()).catch(()=>{});
+        return response;
+      } catch (error) {
+        const fallback = largeCover && await cache.match(new URL(cover,base));
+        if (fallback) return fallback;
+        throw error;
+      }
     })());
     return;
   }

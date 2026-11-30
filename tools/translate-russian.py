@@ -105,8 +105,10 @@ target = Path(__file__).resolve().parents[1]/"private/languages/rus-extra.json"
 target.parent.mkdir(parents=True, exist_ok=True)
 target.write_text(json.dumps(catalogue, ensure_ascii=False, indent=2), encoding="utf8")
 print(f"{len(catalogue)} translated literals -> {target}")
-labels = json.loads((Path(__file__).resolve().parents[1]/"web/ru-ui.json").read_text(encoding="utf8"))
-combined = catalogue | labels
+web = Path(__file__).resolve().parents[1]/"web"
+dialogue = json.loads((web/"ru-dialogue.json").read_text(encoding="utf8"))
+labels = json.loads((web/"ru-ui.json").read_text(encoding="utf8"))
+combined = catalogue | dialogue | labels
 target.with_name("rus.pack").write_text("".join(
     f"S {addr} {value.encode('cp1251', errors='replace').hex()}\n" for addr, value in combined.items()
 ), encoding="ascii")

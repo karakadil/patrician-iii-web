@@ -1,7 +1,10 @@
 import {readCprIndex} from './assets/cpr.mjs';
 import {russianWindows} from './russian-patch.js';
+import {writeOpfs} from './opfs-write.js';
 
 export const russianPatch = 'p2arch0_eng.cpr.delta';
+export const russianArchive = 'p2arch0_rus.cpr';
+const russianPending = 'russian-patch.pending';
 const archiveName = /^p2arch0_([a-z0-9]{1,8})\.cpr$/;
 const names = {eng:'English', rus:'Русский', spa:'Español', ger:'Deutsch', deu:'Deutsch',
   fre:'Français', fra:'Français', ita:'Italiano', pol:'Polski', nld:'Nederlands', dut:'Nederlands'};
@@ -18,53 +21,45 @@ export function availableLanguages(files) {
   return [...codes].sort();
 }
 
-export async function addLanguage(dir, file) {
-  const name = file.name.toLowerCase();
-  if (name === 'rus.pack') {
-    const installed = availableLanguages(await Array.fromAsync(dir.keys()));
-    if (!installed.includes('rus')) throw new Error('Сначала выберите папку игры.');
-    const text = await file.text();
-    if (!/^S [a-f\d]+ (?:[a-f\d]{2})+\s*$/im.test(text)) throw new Error('В русскоязычном пакете нет строк игры.');
-    const folder = await dir.getDirectoryHandle('idioma', {create:true});
-    const handle = await folder.getFileHandle(name, {create:true});
-    await file.stream().pipeTo(await handle.createWritable());
-    return 'rus';
-  }
-  const code = archiveName.exec(name)?.[1];
-  if (name === russianPatch) {
-    await prepareRussian(dir, file);
-    return 'rus';
-  }
-  if (!code || code === 'eng') throw new Error('Выберите архив перевода, русский патч или пакет текстов rus.pack.');
-  await readCprIndex(file);
-  const temp = await dir.getFileHandle('language-import.tmp', {create:true});
-  try {
-    await file.stream().pipeTo(await temp.createWritable());
-    await temp.move(name);
-  } finally {
-    await dir.removeEntry('language-import.tmp').catch(()=>{});
-  }
-  return code;
+async function findFile(dir, name) {
+  return dir.getFileHandle(name).catch(error => {
+    if (error.name !== 'NotFoundError') throw error;
+  });
 }
 
-export async function prepareRussian(dir, patch) {
+async function writeRussianArchive(dir, target, patch) {
   const base = await (await dir.getFileHandle('p2arch0_eng.cpr')).getFile();
-  const name = 'p2arch0_rus.cpr';
-  // Write to a temporary OPFS file so failed or interrupted decoding never
-  // exposes an incomplete archive to the game or replaces an installed one.
-  const temp = await dir.getFileHandle('russian-patch.tmp', {create:true});
+  const chunks = russianWindows(base,patch);
+  await writeOpfs(target,new ReadableStream({
+    async pull(controller) {
+      const {done,value} = await chunks.next();
+      if (done) controller.close();
+      else controller.enqueue(value);
+    },
+    cancel: () => chunks.return(),
+  }));
+  await readCprIndex(await target.getFile());
+}
+
+async function clearInterruptedRussian(dir) {
+  if (!await findFile(dir,russianPending)) return;
+  if (await findFile(dir,russianArchive)) await dir.removeEntry(russianArchive);
+  await dir.removeEntry(russianPending);
+}
+
+export async function ensureRussianArchive(dir) {
+  await clearInterruptedRussian(dir);
+  if (await findFile(dir,russianArchive)) return;
+  const patch = await (await dir.getFileHandle(russianPatch)).getFile();
+  // The launcher owns the library lock. Mark incomplete writes so a restart
+  // can retry without needing space for two copies of the decoded archive.
+  await dir.getFileHandle(russianPending,{create:true});
   try {
-    const writer = await temp.createWritable();
-    try {
-      for await (const bytes of russianWindows(base, patch)) await writer.write(bytes);
-      await writer.close();
-    } catch (err) {
-      await writer.abort().catch(()=>{});
-      throw err;
-    }
-    await readCprIndex(await temp.getFile());
-    await temp.move(name);
-  } finally {
-    await dir.removeEntry('russian-patch.tmp').catch(()=>{});
+    const archive = await dir.getFileHandle(russianArchive,{create:true});
+    await writeRussianArchive(dir,archive,patch);
+    await dir.removeEntry(russianPending);
+  } catch (error) {
+    await clearInterruptedRussian(dir).catch(()=>{});
+    throw error;
   }
 }

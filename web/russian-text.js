@@ -4,6 +4,8 @@ import {decodeAim} from './assets/aim.mjs';
 const decoder = new TextDecoder('windows-1251');
 const extended = Array.from({length:128}, (_, i) => i + 128);
 const characters = extended.map(b => decoder.decode(Uint8Array.of(b)));
+const originalCharacters = Array.from({length:95}, (_, i) => String.fromCharCode(32+i))
+  .concat(Array.from('°äöüÄÖÜßáéíóúàèìòùâêîôû'));
 const encoding = new Map(characters.map((c, i) => [c, extended[i]]));
 const hex = b => b.toString(16).padStart(2, '0');
 
@@ -31,7 +33,12 @@ function fontSections(text) {
 function encodeFont(header, pixels, width, height) {
   const blocks = Math.ceil(pixels.length / 65536);
   const result = new Uint8Array(63 + blocks * 8 + pixels.length);
-  result.set(header.subarray(0,63));
+  if (header) result.set(header.subarray(0,63));
+  else {
+    result.set([65,73,77,0,3]);
+    result.set([108,97,108,97],9);
+    result[41] = 0x21;
+  }
   const d = new DataView(result.buffer);
   d.setUint32(5,result.length-4,true);
   d.setUint32(42,result.length-41,true);
@@ -44,6 +51,39 @@ function encodeFont(header, pixels, width, height) {
     result.set(chunk,out+8); out += 8+chunk.length;
   }
   return result;
+}
+
+function fontRule(cell, family, height) {
+  if (family) return `${height}px ${family}`;
+  const style = cell.path.toLowerCase().includes('elgreco') ? 'bold italic ' : cell.index === 1 ? '' : 'bold ';
+  return `${style}${height}px Georgia, "Times New Roman", serif`;
+}
+
+function renderFont(cell, family) {
+  // The Windows Russian patch uses TrueType files instead of the game's bitmap strips.
+  const glyphs = originalCharacters.concat(characters);
+  const width = glyphs.length * cell.w;
+  const canvas = new OffscreenCanvas(width, cell.h);
+  const ctx = canvas.getContext('2d', {willReadFrequently:true});
+  ctx.font = fontRule(cell, family, cell.h);
+  const bounds = ctx.measureText('Ндgj');
+  const height = Math.min(cell.h, cell.h * (cell.h - 2) /
+    Math.max(1, bounds.actualBoundingBoxAscent + bounds.actualBoundingBoxDescent));
+  ctx.font = fontRule(cell, family, height);
+  const metrics = ctx.measureText('Ндgj');
+  const baseline = (cell.h + metrics.actualBoundingBoxAscent - metrics.actualBoundingBoxDescent) / 2;
+  ctx.fillStyle = 'white';
+  for (const [index,char] of glyphs.entries()) {
+    const origin = index * cell.w;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(origin,0,cell.w,cell.h);
+    ctx.clip();
+    const bearing = ctx.measureText(char).actualBoundingBoxLeft;
+    ctx.fillText(char,origin + Math.max(1,bearing),baseline,cell.w - 2);
+    ctx.restore();
+  }
+  return encodeFont(null,ctx.getImageData(0,0,width,cell.h).data,width,cell.h);
 }
 
 // In the Russian release, the Tiepolo fonts have language 1 in the Windows
@@ -139,8 +179,7 @@ function extendFont(bytes, cell, family) {
   const scratch=new OffscreenCanvas(cell.w*scale,height*scale);
   const ctx=scratch.getContext('2d',{willReadFrequently:true});
   const decorative=cell.path.toLowerCase().includes('elgreco');
-  const fallback=decorative ? 'bold italic ' : cell.index===1 ? 'normal ' : 'bold ';
-  ctx.font=family ? '100px '+family : fallback+'100px Georgia, "Times New Roman", serif';
+  ctx.font=fontRule(cell,family,100);
   ctx.fillStyle='white';
   ctx.strokeStyle='white';
   function paint(ch, style, trim) {
@@ -261,15 +300,21 @@ async function bundledEntries(eng) {
 export async function russianResources(dir, installed) {
   const base = await (await dir.getFileHandle('p2arch0_eng.cpr')).getFile();
   const ru = installed ? await (await dir.getFileHandle('p2arch0_rus.cpr')).getFile() : null;
-  const [eng, saved, response] = await Promise.all([archiveFiles(base),localPack(dir),fetch('./ru-text.json')]);
-  if (!response.ok) throw new Error('Не удалось прочитать перевод игровых окон.');
-  const text = await response.json();
+  const [eng, saved, textResponse, tooltipResponse] = await Promise.all([
+    archiveFiles(base),localPack(dir),fetch('./ru-text.json'),fetch('./ru-tooltips.json')
+  ]);
+  if (!textResponse.ok || !tooltipResponse.ok) throw new Error('Не удалось прочитать перевод игровых окон.');
+  const [text, tooltips] = await Promise.all([textResponse.json(),tooltipResponse.json()]);
   const entries = ru ? [] : await bundledEntries(eng);
   const sources = new Map(entries.map(([name,bytes])=>[name.toLowerCase(),new Blob([bytes])]));
   const rus = ru ? await archiveFiles(ru) : name=>sources.get(name.toLowerCase());
+  // Some Russian installations keep only an add-on entry in the English archive.
+  const fontSource = name => eng(name) ?? rus(name);
   const localizedFonts = rus('scripts/ttffonts.ini');
   const specs = localizedFonts ? fontSections(await localizedFonts.text()) : [];
-  const cells = fontSections(await eng('scripts/fonts.ini').text());
+  const definitions = fontSource('scripts/fonts.ini');
+  if (!definitions) throw new Error('В ресурсах игры не найдены настройки шрифтов.');
+  const cells = fontSections(await definitions.text());
   const loaded = new Map();
   try {
     for (const cell of cells) {
@@ -281,11 +326,14 @@ export async function russianResources(dir, installed) {
         }
         catch { loaded.set(ttf,null); } // Legacy TrueType rejected by this browser.
       }
-      const bytes = new Uint8Array(await eng(cell.path).arrayBuffer());
-      entries.push([cell.path,extendFont(bytes,cell,loaded.get(ttf)?.family)]);
+      const file = fontSource(cell.path);
+      const family = loaded.get(ttf)?.family;
+      const bitmap = file ? extendFont(new Uint8Array(await file.arrayBuffer()),cell,family) : renderFont(cell,family);
+      entries.push([cell.path,bitmap]);
     }
   } finally { for (const face of loaded.values()) if(face) document.fonts.delete(face); }
   const lines = Object.entries(text).map(([addr,value]) => 'S '+addr+' '+stringHex(value));
+  for (const [id,value] of Object.entries(tooltips)) lines.push('R '+Number(id).toString(16)+' '+stringHex(value));
   // User-supplied translations take precedence. The generated atlases define X.
   lines.push(saved, 'X 0 '+extended.map(hex).join(''));
   let tail = await archiveTail(ru?.size ?? 32, entries);

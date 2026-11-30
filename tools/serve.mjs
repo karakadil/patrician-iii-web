@@ -7,15 +7,22 @@ import {spawn} from 'node:child_process';
 const root = fileURLToPath(new URL(process.argv.includes('--shell')?'../public-shell/':'../dist/',import.meta.url));
 if (!existsSync(resolve(root,'index.html'))) throw new Error('Сначала запустите npm run build.');
 const port = Number(process.env.PORT || 8080);
-const mime = {'.html':'text/html; charset=utf-8','.txt':'text/plain; charset=utf-8','.js':'application/javascript','.mjs':'application/javascript','.json':'application/json','.css':'text/css','.wasm':'application/wasm','.png':'image/png','.mp4':'video/mp4'};
+const mime = {'.html':'text/html; charset=utf-8','.txt':'text/plain; charset=utf-8','.xml':'application/xml; charset=utf-8','.js':'application/javascript','.mjs':'application/javascript','.json':'application/json','.css':'text/css','.wasm':'application/wasm','.png':'image/png','.webp':'image/webp','.mp4':'video/mp4'};
 const server = createServer(async(req,res)=>{
   res.setHeader('Cross-Origin-Opener-Policy','same-origin');
   res.setHeader('Cross-Origin-Embedder-Policy','require-corp');
   res.setHeader('Cross-Origin-Resource-Policy','same-origin');
   if (!['GET','HEAD'].includes(req.method)) {res.writeHead(405).end();return;}
   try {
-    const path = decodeURIComponent(new URL(req.url,'http://localhost').pathname);
-    const file = resolve(root,'.'+(path==='/'?'/index.html':path));
+    const url = new URL(req.url,'http://localhost');
+    const path = decodeURIComponent(url.pathname);
+    if (path === '/eng/' || path === '/eng/index.html' ||
+        (path === '/' && /^(en|eng)$/i.test(url.searchParams.get('lang') ?? ''))) {
+      res.writeHead(301,{'Location':'/eng'}).end();
+      return;
+    }
+    const page = path === '/' ? '/index.html' : path === '/eng' ? '/eng/index.html' : path;
+    const file = resolve(root,'.'+page);
     if (!file.startsWith(resolve(root)+sep) || !mime[extname(file)]) throw new Error();
     const info = await stat(file);
     if (!info.isFile()) throw new Error();
