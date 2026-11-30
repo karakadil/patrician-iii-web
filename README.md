@@ -1,6 +1,6 @@
 # Patrician III Web
 
-**[Play Patrician III here](https://pat3.online/).** The site always has the latest updates and includes touch controls for phones and tablets.
+**[Play Patrician III here](https://pat3.online/eng).** The site always has the latest updates and includes touch controls for phones and tablets.
 
 An unofficial browser build of Patrician III based on **dockiay's Rust engine**. The engine runs locally in WebAssembly and reads the assets you import from your own copy of **Patrician III GOG English 1.1**.
 
